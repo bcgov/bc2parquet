@@ -1,4 +1,4 @@
-"""Tests for replicate/replicate.py, against a local destination folder and an
+"""Tests for replicate.py, against a local destination folder and an
 in-memory object store (obstore MemoryStore, which like S3 or Azure has no folders).
 
 Downloads are faked: each test provides the GeoDataFrame a download returns, written
@@ -23,7 +23,7 @@ from shapely.geometry import Point
 pytest.importorskip("fit_changedetector")
 
 _spec = importlib.util.spec_from_file_location(
-    "replicate", Path(__file__).resolve().parent.parent / "replicate" / "replicate.py"
+    "replicate", Path(__file__).resolve().parent.parent / "replicate.py"
 )
 replicate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(replicate)
@@ -730,7 +730,7 @@ def test_find_config_problems_invalid_config():
     toml = f'["{TABLE}"]\nschedule = "hourly"'
     problems = replicate.find_config_problems(toml, TABLE_METADATA, VALIDATE_WFS)
     assert len(problems) == 1
-    assert problems[0][0] == "replicate/replication.toml"
+    assert problems[0][0] == "replication.toml"
     assert "schedule must be one of" in problems[0][1]
 
 

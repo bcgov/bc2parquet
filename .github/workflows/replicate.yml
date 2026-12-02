@@ -1,7 +1,7 @@
 name: Replicate tables
 
-# Replicate the tables in replicate/replication.toml to the GeoParquet mirror with
-# replicate/replicate.py. Each run checks only the tables that are due (per their
+# Replicate the tables in replication.toml to the GeoParquet mirror with
+# replicate.py. Each run checks only the tables that are due (per their
 # schedule in replication.toml and the mirror's manifest.json), so the workflow can run
 # daily whatever the tables' schedules.
 #
@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 # runs must not overlap: two runs changing the same table would each drop the
-# other's change log row (see replicate/README.md). A run started while another is
+# other's change log row (see README.md). A run started while another is
 # in progress waits for it
 concurrency:
   group: ${{ github.workflow }}
@@ -70,7 +70,7 @@ jobs:
       # --locked: replicate with the dependency versions in uv.lock (generated keys
       # depend on how fit_changedetector and pandas format values)
       - name: Install dependencies
-        run: uv sync --locked --group replicate
+        run: uv sync --locked
 
       # record the runner's IP, to check whether refused connections follow runner
       # IPs (#264)
@@ -94,7 +94,7 @@ jobs:
           if [ -n "$TABLES" ]; then args+=(--tables "$TABLES"); fi
           if [ "$FORCE" = "true" ]; then args+=(--force); fi
           status=0
-          uv run python replicate/replicate.py "${args[@]}" || status=$?
+          uv run python replicate.py "${args[@]}" || status=$?
           if [ "$status" -eq 1 ] && [ -s failed.txt ]; then
             echo "failed=$(cat failed.txt)" >> "$GITHUB_OUTPUT"
             { cat report.md; echo; echo "Retrying these tables on a new runner."; } >> "$GITHUB_STEP_SUMMARY"
@@ -128,7 +128,7 @@ jobs:
           python-version: '3.13'
 
       - name: Install dependencies
-        run: uv sync --locked --group replicate
+        run: uv sync --locked
 
       - name: Runner IP
         run: |
@@ -141,7 +141,7 @@ jobs:
           TABLES: ${{ needs.replicate.outputs.failed }}
         run: |
           if [ -z "$AWS_ENDPOINT_URL" ]; then unset AWS_ENDPOINT_URL; fi
-          uv run python replicate/replicate.py --report report.md --tables "$TABLES" --force
+          uv run python replicate.py --report report.md --tables "$TABLES" --force
 
       - name: Report failed tables
         if: failure() && hashFiles('report.md') != ''

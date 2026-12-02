@@ -1,0 +1,113 @@
+name: Validate replication config
+
+# Check replication.toml against the live WFS and BC Data Catalogue: every table must
+# still be available, and every hash_columns / ignore_columns column must still exist
+# (primary keys come from bcdata's table metadata, which bcdata validates).
+#
+# - pull requests changing the config: fail the check if problems are found
+# - weekly schedule / manual run / push to main changing the config: open an issue
+#   listing the problems (or update the open one), and close it once validation
+#   passes again
+#
+# Problems are reported with exit code 3. Any other failure (eg the services refusing
+# connections from the runner) fails the run without touching issues, so outages don't
+# create false reports.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 15 * * 1'  # Mondays 15:23 UTC
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/validate.yml'
+      - 'replication.toml'
+      - 'replicate.py'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/validate.yml'
+      - 'replication.toml'
+      - 'replicate.py'
+
+permissions:
+  contents: read
+
+# don't let two scheduled/manual/push runs race to open the same issue
+# (pull request runs don't touch issues and are grouped per branch)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'issues' }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      ISSUE_TITLE: Replication config validation failed
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: uv sync
+
+      # 0 = valid, 3 = problems found (handled below); anything else = the check could
+      # not run, which fails the run here
+      - name: Validate replication config
+        id: validate
+        run: |
+          set +e
+          uv run python replicate.py --validate --report report.md
+          status=$?
+          if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then
+            exit "$status"
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update issue
+        if: github.event_name != 'pull_request' && steps.validate.outputs.status == '3'
+        run: |
+          number=$(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" \
+            --json number,title --jq ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -1)
+          if [ -z "$number" ]; then
+            gh issue create --title "$ISSUE_TITLE" --body-file report.md
+          else
+            # An issue is already open. Compare its description (the problems reported
+            # by an earlier run) with this run's report. If they differ (a problem was
+            # added, fixed, or changed), replace the description with this run's report
+            # and comment so anyone watching the issue is notified. If they are the
+            # same, do nothing, so an unfixed problem doesn't cause a comment every week.
+            # The sed strips trailing whitespace from each line before comparing, because
+            # issue text can come back from GitHub with Windows line endings (\r\n), eg
+            # after an edit in the web interface, which would otherwise make identical
+            # reports look different.
+            gh issue view "$number" --json body --jq .body > current.md
+            if ! diff -q <(sed 's/[[:space:]]*$//' current.md) <(sed 's/[[:space:]]*$//' report.md) > /dev/null; then
+              gh issue edit "$number" --body-file report.md
+              gh issue comment "$number" --body "The problems found have changed, see the updated description ($RUN_URL)."
+            fi
+          fi
+
+      - name: Close issue if validation passes
+        if: github.event_name != 'pull_request' && steps.validate.outputs.status == '0'
+        run: |
+          number=$(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" \
+            --json number,title --jq ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -1)
+          if [ -n "$number" ]; then
+            gh issue close "$number" --comment "Replication config validation passes again ($RUN_URL)."
+          fi
+
+      - name: Fail if problems were found
+        if: steps.validate.outputs.status == '3'
+        run: |
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          exit 1

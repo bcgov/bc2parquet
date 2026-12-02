@@ -1,0 +1,30 @@
+[project]
+name = "bc2parquet"
+version = "0.1.0"
+description = "Replicate BC open data to a GeoParquet mirror, and log changes between checks"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.11"
+dependencies = [
+    "bcdata>=0.19.0",
+    "duckdb>=1.1",
+    "fit_changedetector>=1.1",
+    "geoarrow-pyarrow",
+    "geopandas",
+    "numpy",
+    "obstore>=0.12.1",
+    "pandas",
+    "pyarrow>=21",
+    "shapely",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.uv]
+# a script and its config, not an installable package
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

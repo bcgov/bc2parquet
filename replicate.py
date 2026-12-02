@@ -1,4 +1,4 @@
-"""Replicate the tables listed in replicate/replication.toml to a GeoParquet mirror.
+"""Replicate the tables listed in replication.toml to a GeoParquet mirror.
 
 For each table that is due (per its schedule and the last check recorded in the
 destination's manifest.json):
@@ -14,7 +14,7 @@ destination's manifest.json):
    fit_changedetector, add a row to the table's change log, upload the new file,
    then record the check and describe the new file in manifest.json
 
-    python replicate/replicate.py --dest s3://bucket/prefix [--tables a,b] [--force]
+    python replicate.py --dest s3://bucket/prefix [--tables a,b] [--force]
 
 The destination is --dest, or the BCDATA_REPLICATION_DEST environment variable: an
 object store URL (s3://bucket/prefix, az://container/prefix, gs://bucket/prefix) or
@@ -35,7 +35,7 @@ Exit codes:
 With --validate, the script checks replication.toml against the live WFS instead
 (every table is available, every hash_columns / ignore_columns column exists):
 
-    python replicate/replicate.py --validate [--report report.md]
+    python replicate.py --validate [--report report.md]
 
     0  the config is valid
     3  problems found (listed in the log, and in --report if given)
@@ -54,14 +54,16 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import bcdata
 import duckdb
+import geoarrow.pyarrow as ga
 import geopandas
+import numpy
 import pandas
 import pyarrow
 import pyarrow.parquet as pq
-
-import bcdata
-from bcdata.parquet import ZSTD_LEVEL, DownloadCheckError, _write_geodataframe
+import shapely
+from bcdata.parquet import ZSTD_LEVEL, DownloadCheckError
 
 try:
     import obstore
@@ -193,7 +195,7 @@ def _check_columns(table, name, columns):
 def load_config(text=None, table_metadata=None):
     """Parse and validate replication config, returning {table: {field: value}}.
 
-    Reads replicate/replication.toml unless toml text is provided. Keys come from
+    Reads replication.toml unless toml text is provided. Keys come from
     table_metadata (default: bcdata.table_metadata): each table needs either a
     primary_key there or hash_columns here, not both.
     """
@@ -280,7 +282,7 @@ def find_config_problems(text=None, table_metadata=None, wfs=None):
     try:
         config = load_config(text, table_metadata)
     except ConfigError as e:
-        return [("replicate/replication.toml", str(e))]
+        return [("replication.toml", str(e))]
     wfs = wfs or bcdata.wfs.BCWFS()
     available = {t.lower() for t in wfs.list_tables()}
     # _get_schemas describes many tables per request, rather than one request per table
@@ -322,7 +324,7 @@ class Destination:
 
     def __init__(self, uri, store=None):
         if obstore is None:
-            raise ImportError("obstore is required: uv sync --group replicate")
+            raise ImportError("obstore is required: uv sync")
         self.uri = uri.rstrip("/")
         if store is None:
             if self.uri.startswith("file://"):
@@ -406,6 +408,67 @@ def read_bcdata_metadata(source):
     if b"bcdata" not in metadata:
         raise ValueError("parquet file has no bcdata metadata")
     return json.loads(metadata[b"bcdata"])
+
+
+# ---------------------------------------------------------------------------
+# change records files: GeoParquet 2.0, the geometry encoded as bcdata.to_parquet
+# encodes it (native Parquet GEOMETRY type, CRS as PROJJSON, "geo" metadata)
+# ---------------------------------------------------------------------------
+
+GEOPARQUET_VERSION = "2.0.0"
+
+# shapely type id -> GeoParquet geometry_types name
+GEOMETRY_TYPE_NAMES = {
+    0: "Point",
+    1: "LineString",
+    2: "LineString",  # LinearRing
+    3: "Polygon",
+    4: "MultiPoint",
+    5: "MultiLineString",
+    6: "MultiPolygon",
+    7: "GeometryCollection",
+}
+
+
+def _geometry_summary(geoms):
+    """(GeoParquet geometry type names, bounds) of the present, non-empty geometries"""
+    present = ~(shapely.is_missing(geoms) | shapely.is_empty(geoms))
+    if not present.any():
+        return [], None
+    g = geoms[present]
+    type_ids = shapely.get_type_id(g).tolist()
+    has_z = shapely.has_z(g).tolist()
+    types = {GEOMETRY_TYPE_NAMES[t] + (" Z" if z else "") for t, z in set(zip(type_ids, has_z))}
+    return sorted(types), [float(v) for v in shapely.total_bounds(g)]
+
+
+def write_geodataframe(gdf, path):
+    """Write a GeoDataFrame to a GeoParquet 2.0 file in its current row order, in one
+    row group (geopandas' to_parquet writes GeoParquet 1.1, without the native type)"""
+    name = gdf.geometry.name
+    if gdf.crs is None:
+        raise ValueError("GeoDataFrame has no CRS")
+    geoms = numpy.asarray(gdf.geometry, dtype=object)
+    geometry_types, bbox = _geometry_summary(geoms)
+    crs_json = gdf.crs.to_json_dict()
+    geom_type = ga.wkb().with_crs(json.dumps(crs_json))
+    wkb = pyarrow.array(shapely.to_wkb(geoms).tolist(), type=pyarrow.binary())
+    column = {"encoding": "WKB", "crs": crs_json, "geometry_types": geometry_types}
+    # bbox is optional, but must have 4 (or 6) values: left out when there are no geometries
+    if bbox is not None:
+        column["bbox"] = bbox
+    geo = {"version": GEOPARQUET_VERSION, "primary_column": name, "columns": {name: column}}
+    # dropping the geometry column leaves a plain pandas DataFrame
+    table = pyarrow.Table.from_pandas(gdf.drop(columns=name), preserve_index=False)
+    table = table.add_column(
+        list(gdf.columns).index(name),
+        pyarrow.field(name, geom_type),
+        pyarrow.ExtensionArray.from_storage(geom_type, wkb),
+    )
+    # drop pandas' schema metadata, keep only the geo key
+    pq.write_table(
+        table.replace_schema_metadata({"geo": json.dumps(geo)}), path, **PARQUET_COMPRESSION
+    )
 
 
 def mirror_parts(table):
@@ -1025,7 +1088,7 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             records_parts = (table, "changes", f"{timestamp}.parquet")
             records_local = os.path.join(tmpdir, "records.parquet")
             # GeoParquet 2.0, like the mirror files
-            _write_geodataframe(changes, records_local, **PARQUET_COMPRESSION)
+            write_geodataframe(changes, records_local)
         log_local = os.path.join(tmpdir, "change_log.parquet")
         schema = change_log_schema(key_type(new_path, keys))
         log_table = append_change_log(change_log, row, schema, log_local)
@@ -1155,7 +1218,7 @@ def _replicate_with_retry(dest, table, fields, now, download, table_metadata):
 
 
 def write_report(failures, path):
-    lines = [f"`replicate/replicate.py`: {len(failures)} table(s) failed", ""]
+    lines = [f"`replicate.py`: {len(failures)} table(s) failed", ""]
     lines += ["| Table | Error |", "|---|---|"]
     lines += [f"| `{t}` | {e.splitlines()[0] if e else ''} |" for t, e in sorted(failures.items())]
     Path(path).write_text("\n".join(lines) + "\n")
@@ -1164,10 +1227,7 @@ def write_report(failures, path):
 def write_problems_report(problems, path):
     """Write config problems as a markdown report (used as the body of the CI issue)"""
     lines = [
-        (
-            f"`replicate/replicate.py --validate` found {len(problems)} problem(s) in "
-            "`replicate/replication.toml`:"
-        ),
+        (f"`replicate.py --validate` found {len(problems)} problem(s) in `replication.toml`:"),
         "",
         "| Table | Problem |",
         "|---|---|",
@@ -1176,8 +1236,8 @@ def write_problems_report(problems, path):
     lines += [
         "",
         (
-            "Update or remove the affected entries in `replicate/replication.toml`, then "
-            "confirm with `python replicate/replicate.py --validate`."
+            "Update or remove the affected entries in `replication.toml`, then "
+            "confirm with `python replicate.py --validate`."
         ),
     ]
     Path(path).write_text("\n".join(lines) + "\n")

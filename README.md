@@ -1,7 +1,8 @@
-# replicate
+# bc2parquet
 
-Optional tooling (not part of the bcdata package) that keeps a GeoParquet mirror of the
-tables listed in `replication.toml`, and logs what changed in each table between checks.
+Keeps a GeoParquet mirror of the BC tables listed in `replication.toml` (downloaded with
+[bcdata](https://github.com/bcgov/bcdata_py)), and logs what changed in each table between
+checks.
 
 - `replication.toml`: the tables to replicate, and how to detect changes in each
 - `replicate.py`: the script, run on a schedule by `.github/workflows/replicate.yml`
@@ -11,11 +12,11 @@ its data rather than running the script, start at [Destination layout](#destinat
 
 ## Running
 
-The script needs the `replicate` dependency group (fit_changedetector, obstore):
+Install the dependencies:
 
-    uv sync --group replicate
+    uv sync
     export BCDATA_REPLICATION_DEST=s3://bucket/prefix
-    uv run python replicate/replicate.py [--tables a,b] [--force]
+    uv run python replicate.py [--tables a,b] [--force]
 
 `BCDATA_REPLICATION_DEST` (or `--dest`, which overrides it) is the mirror location: the
 full URL of an object store prefix, including the bucket or container, or a local folder.
@@ -94,7 +95,7 @@ Each table in `replication.toml` has a `schedule` (`daily`, `weekly`, `monthly` 
 the file describe every field.
 
 Records are matched between checks by the table's `primary_key` in
-`src/bcdata/table_metadata.toml`. A table with no primary key needs `hash_columns`: a key is
+[bcdata's table metadata](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/table_metadata.toml). A table with no primary key needs `hash_columns`: a key is
 generated from those columns. Each table has one or the other, never both. A generated
 key is:
 
@@ -107,19 +108,17 @@ key is:
 
 After editing, check the file against the live services:
 
-    uv run python replicate/replicate.py --validate [--report report.md]
+    uv run python replicate.py --validate [--report report.md]
 
 This checks that the file is valid, that every table is available via WFS, and that every
-`hash_columns` / `ignore_columns` column exists in its table. It doesn't need the
-`replicate` dependency group.
+`hash_columns` / `ignore_columns` column exists in its table.
 
 Exit codes (`--validate`): `0` valid, `3` problems found (listed in the log, and in
 `--report` if given), anything else: the check could not run (eg the services could not be
 reached).
 
-`.github/workflows/validate-tables.yml` runs it on pull requests that change this folder,
-and weekly alongside the `src/bcdata/table_metadata.toml` check (`scripts/validate_tables.py`),
-opening an issue if either finds problems.
+`.github/workflows/validate.yml` runs it on pull requests and pushes to main that change
+the config or script, and weekly, opening an issue if it finds problems.
 
 ## Behaviour
 
@@ -289,7 +288,7 @@ Its fields include:
 | `catalogue` | the BC Data Catalogue record's title, url, license and publisher |
 | `integer_columns_inferred` | columns written as int64 because every value in this download was whole |
 
-See `src/bcdata/parquet.py` for the full list and how the hashes are computed.
+See [bcdata's `parquet.py`](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/parquet.py) for the full list and how the hashes are computed.
 
 ### `manifest.json`
 
