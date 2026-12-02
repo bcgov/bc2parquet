@@ -149,9 +149,11 @@ FIELDS = {
     "columns",
     "column_types",
     "partition_tables",
+    "catalogue",
 }
 # fields that only file sources have
 SOURCE_FIELDS = {
+    "catalogue",
     "source_table",
     "source_password",
     "primary_key",
@@ -311,13 +313,15 @@ def _check_source_fields(table, fields):
         ("https://", "http://", "/", "file://")
     ):
         raise ConfigError(f"{table}: source must be a URL or an absolute path to a zip file")
-    for name in ("source_table", "source_password", "primary_key"):
+    for name in ("source_table", "source_password", "primary_key", "catalogue"):
         value = fields.get(name)
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise ConfigError(f"{table}: {name} must be a string")
+    for name in ("primary_key", "catalogue"):
+        value = fields.get(name)
+        if value is not None and value != value.lower():
+            raise ConfigError(f"{table}: {name} must be lowercase")
     primary_key = fields.get("primary_key")
-    if primary_key is not None and primary_key != primary_key.lower():
-        raise ConfigError(f"{table}: primary_key must be lowercase")
     if "columns" in fields:
         _check_columns(table, "columns", fields["columns"])
         if GEOMETRY_COLUMN in fields["columns"]:
@@ -466,6 +470,17 @@ def find_source_problems(config):
             for column in dict.fromkeys(names):
                 if column not in columns:
                     problems.append((table, f"column `{column}` not found in {source}"))
+    for table, fields in sorted(config.items()):
+        name = fields.get("catalogue")
+        if name is None:
+            continue
+        try:
+            definition = bcdata.bcdc.get_table_definition(name.upper())
+        except Exception as e:  # noqa: BLE001
+            problems.append((table, f"catalogue `{name}`: {e}"))
+            continue
+        if not definition.get("catalogue"):
+            problems.append((table, f"catalogue `{name}`: no BC Data Catalogue record"))
     return problems
 
 
@@ -1238,6 +1253,7 @@ class Download:
         self.config = config
         self.sources = filesource.Sources(workdir)
         self.source_info = {}  # {source: source_info}, from one request per run
+        self.definitions = {}  # {catalogue: table definition}, one lookup per run
 
     def __call__(self, table, out_path, partition=None):
         """Write the table (or one partition of a partitioned table: its source
@@ -1258,6 +1274,8 @@ class Download:
             primary_key=fields.get("primary_key"),
             columns=fields.get("columns"),
             column_types=fields.get("column_types"),
+            # a partitioned table's record is in the manifest only
+            table_definition=None if partition else self.table_definition(table),
         )
 
     @staticmethod
@@ -1267,6 +1285,20 @@ class Download:
             "source_etag": info.get("etag"),
             "source_last_modified": info.get("last_modified"),
         }
+
+    def table_definition(self, table):
+        """The BC Data Catalogue record (bcdata's table definition) of the table's
+        catalogue option, or None (no option, or the lookup failed)"""
+        name = self.config[table].get("catalogue")
+        if name is None:
+            return None
+        if name not in self.definitions:
+            try:
+                self.definitions[name] = bcdata.bcdc.get_table_definition(name.upper())
+            except Exception as e:  # noqa: BLE001 - nice to have, as in bcdata
+                log.warning(f"{table}: no BC Data Catalogue record for {name}: {e}")
+                self.definitions[name] = None
+        return self.definitions[name]
 
     def partitions(self, table):
         """Names of a partitioned table's partitions in its source (downloaded)"""
@@ -1299,7 +1331,14 @@ class Download:
 
 
 # the options a file source's files are written with: a change to one rewrites them
-SOURCE_OPTIONS = ("source_table", "partition_tables", "primary_key", "columns", "column_types")
+SOURCE_OPTIONS = (
+    "source_table",
+    "partition_tables",
+    "primary_key",
+    "columns",
+    "column_types",
+    "catalogue",
+)
 
 
 def source_unchanged(dest, table, download):
@@ -1536,11 +1575,7 @@ def describe_file(table, footer):
         "content_hash": meta["content_hash"],
         "downloaded": meta.get("downloaded"),
     }
-    catalogue = meta.get("catalogue") or {}
-    fields["title"] = catalogue.get("title")
-    fields["catalogue_url"] = catalogue.get("url")
-    fields["license"] = catalogue.get("license")
-    fields["publisher"] = catalogue.get("publisher")
+    fields.update(catalogue_fields(meta.get("catalogue")))
     # the WFS, or the file source
     fields["source_url"] = meta.get("source_url")
     geo = json.loads((footer.metadata or {}).get(b"geo", b"null"))
@@ -1787,6 +1822,11 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         previous_meta = partitioned_state(mirror)
         if mirror:
             result.update(describe_partitioned(table, mirror, fields.get("primary_key")))
+        # the catalogue record describes the table in the manifest only (not in the
+        # partitions' footers). A failed lookup keeps the manifest's
+        definition = getattr(download, "table_definition", lambda t: None)(table)
+        if definition and definition.get("catalogue"):
+            result.update(catalogue_fields(definition["catalogue"]))
 
         log_footer = dest.read_footer(*change_log_parts(table))
         change = last_change(log_footer[0]) if log_footer else None
@@ -1904,6 +1944,17 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         result.update(describe_partitioned(table, partitions, fields.get("primary_key")))
         result.update(status=row["kind"], changed=now.isoformat(timespec="seconds"))
         return result
+
+
+def catalogue_fields(catalogue):
+    """Manifest fields from a BC Data Catalogue record (bcdata's "catalogue")"""
+    catalogue = catalogue or {}
+    return {
+        "title": catalogue.get("title"),
+        "catalogue_url": catalogue.get("url"),
+        "license": catalogue.get("license"),
+        "publisher": catalogue.get("publisher"),
+    }
 
 
 def read_manifest(dest):

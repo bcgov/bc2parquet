@@ -702,3 +702,112 @@ def test_partitioned_columns_differ(tmp_path, dest):
     assert "BBBB: extra ['extra']" in failures[STREAMS]
     columns = ["waterbody_poly_id", "gnis_name_1", "area_ha"]
     assert run(dest, partitioned_config(source, columns=columns)) == {}
+
+
+# ---------------------------------------------------------------------------
+# catalogue records
+# ---------------------------------------------------------------------------
+
+DEFINITION = {
+    "description": "Lakes of BC",
+    "comments": "lakes comments",
+    "schema": [
+        {"column_name": "WATERBODY_POLY_ID", "column_comments": "the lake's id"},
+        {"column_name": "NOT_IN_FILE", "column_comments": "x"},
+    ],
+    "catalogue": {
+        "title": "Freshwater Atlas - Lakes",
+        "url": "https://catalogue.data.gov.bc.ca/dataset/lakes",
+        "license": {"title": "Open Government Licence", "url": "https://example"},
+        "publisher": "GeoBC",
+    },
+}
+
+
+@pytest.fixture
+def lookups(monkeypatch):
+    """Catalogue lookups made, answered with DEFINITION"""
+    names = []
+
+    def lookup(name):
+        names.append(name)
+        return DEFINITION
+
+    monkeypatch.setattr(replicate.bcdata.bcdc, "get_table_definition", lookup)
+    return names
+
+
+def test_catalogue(tmp_path, dest, lookups):
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])}, mtime=1_700_000_000)
+    config = {LAKES: config_for(source)[LAKES]}
+    run(dest, config)
+    assert footer(dest, LAKES)["catalogue"] is None
+    # added: the file is rewritten with the record, a metadata change
+    config[LAKES]["catalogue"] = LAKES
+    assert run(dest, config, now=NOW + timedelta(days=30)) == {}
+    meta = footer(dest, LAKES)
+    assert meta["description"] == "Lakes of BC"
+    assert meta["columns"] == {"waterbody_poly_id": "the lake's id"}
+    assert meta["catalogue"]["title"] == "Freshwater Atlas - Lakes"
+    entry = dest.read_json("manifest.json")["tables"][LAKES]
+    assert (entry["title"], entry["publisher"]) == ("Freshwater Atlas - Lakes", "GeoBC")
+    row = changes(dest, LAKES)[-1]
+    assert (row["kind"], row["metadata_changed"]) == (
+        "metadata",
+        ["description", "comments", "columns", "catalogue"],
+    )
+    assert lookups == ["WHSE_BASEMAPPING.FWA_LAKES_POLY"]
+
+
+def test_catalogue_partitioned(tmp_path, dest, lookups):
+    source = write_source(tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([2], ["b"])})
+    assert run(dest, partitioned_config(source, catalogue=LAKES)) == {}
+    entry = manifest_entry(dest)
+    assert (entry["title"], entry["license"]["title"]) == (
+        "Freshwater Atlas - Lakes",
+        "Open Government Licence",
+    )
+    # in the manifest only
+    assert partition_footer(dest, "AAAA")["catalogue"] is None
+    assert len(lookups) == 1  # once per run, not per partition
+
+
+def test_catalogue_lookup_fails(tmp_path, dest, monkeypatch, caplog):
+    def fail(name):
+        raise ValueError("catalogue down")
+
+    monkeypatch.setattr(replicate.bcdata.bcdc, "get_table_definition", fail)
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])})
+    assert run(dest, {LAKES: config_for(source, catalogue=LAKES)[LAKES]}) == {}
+    assert footer(dest, LAKES)["catalogue"] is None
+    assert "no BC Data Catalogue record" in caplog.text
+
+
+def test_catalogue_validated(tmp_path, monkeypatch):
+    def lookup(name):
+        if name == "MISSING.T":
+            raise ValueError("Only tables available via WFS are supported")
+        return {**DEFINITION, "catalogue": None}
+
+    monkeypatch.setattr(replicate.bcdata.bcdc, "get_table_definition", lookup)
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])})
+    config = {LAKES: config_for(source, catalogue="norecord.t")[LAKES]}
+    config["whse_basemapping.fwa_lakes_poly_2"] = {
+        **config[LAKES],
+        "source_table": "fwa_lakes_poly",
+        "catalogue": "missing.t",
+    }
+    problems = replicate.find_source_problems(config)
+    assert problems == [
+        (LAKES, "catalogue `norecord.t`: no BC Data Catalogue record"),
+        (
+            "whse_basemapping.fwa_lakes_poly_2",
+            "catalogue `missing.t`: Only tables available via WFS are supported",
+        ),
+    ]
+
+
+def test_catalogue_config():
+    text = '["t"]\nschedule = "weekly"\nsource = "/x.zip"\nprimary_key = "id"\ncatalogue = "A.B"\n'
+    with pytest.raises(replicate.ConfigError, match="catalogue must be lowercase"):
+        replicate.load_config(text, table_metadata={})

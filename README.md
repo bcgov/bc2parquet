@@ -132,6 +132,15 @@ primary_key = "waterbody_poly_id"
   type names). The Freshwater Atlas stores its ids as doubles. Casts are checked: a value
   the type can't hold (eg `1.5` as an integer) fails the table. Other columns keep the
   source's types
+- `catalogue`: a BCGW object (eg `whse_basemapping.fwa_lakes_poly`) whose BC Data
+  Catalogue record describes the table, as for WFS tables. The record's description,
+  comments and column descriptions (for the columns in the file) and catalogue record
+  go in the file's footer, and its title, URL, license and publisher in the manifest. A
+  partitioned table's record is in its manifest entry only, refreshed on every check, not
+  in the partitions' footers. The record is looked up once per run; if the lookup fails,
+  the table is written without it (as bcdata does). A catalogue edit is picked up the
+  next time the source is downloaded (when it changes); adding or changing the option
+  rewrites the file
 - `source_password`: the environment variable holding the zip's password. GDAL can't read
   encrypted zips, so the geodatabase is extracted
 
@@ -203,7 +212,8 @@ This checks that the file is valid, that every table is available via WFS, and t
 `hash_columns` / `ignore_columns` column exists in its table. File sources are read in
 place (only the zip's directory and the table definitions are downloaded) to check their
 tables and columns (for a partitioned table: that some tables match `partition_tables`, and
-the first one's columns). An encrypted source can only be checked to exist.
+the first one's columns). An encrypted source can only be checked to exist. Each
+`catalogue` is checked to have a BC Data Catalogue record.
 
 Exit codes (`--validate`): `0` valid, `3` problems found (listed in the log, and in
 `--report` if given), anything else: the check could not run (eg the services could not be
@@ -390,7 +400,7 @@ Its fields include:
 See [bcdata's `parquet.py`](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/parquet.py) for the full list and how the hashes are computed.
 
 A file source's file has a `bc2parquet` key instead, with the same fields (the BC Data
-Catalogue ones empty) plus:
+Catalogue ones from the `catalogue` option's record, or empty) plus:
 
 | Field | |
 |---|---|
@@ -451,7 +461,7 @@ Each table's entry:
 
 | Field | |
 |---|---|
-| `title`, `catalogue_url`, `license`, `publisher` | from the BC Data Catalogue record (`catalogue` in the mirror file's footer); null if the file has none |
+| `title`, `catalogue_url`, `license`, `publisher` | from the BC Data Catalogue record (`catalogue` in the mirror file's footer, or for a partitioned table the `catalogue` option's record); null if there is none |
 | `source_url` | where the table is read from: the WFS, or a file source's zip file |
 | `path` | the mirror file, relative to the manifest |
 | `size` | the mirror file's size in bytes |

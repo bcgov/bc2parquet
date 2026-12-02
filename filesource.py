@@ -409,6 +409,21 @@ def _geo_metadata(crs_json, geometry_types, bbox):
 # ---------------------------------------------------------------------------
 
 
+def _describe(table_definition, selected):
+    """The footer's description, comments, column descriptions and catalogue record"""
+    definition = table_definition or {}
+    return {
+        "description": definition.get("description"),
+        "comments": definition.get("comments"),
+        "columns": {
+            c["column_name"].lower(): c.get("column_comments")
+            for c in definition.get("schema") or []
+            if c.get("column_name") and c["column_name"].lower() in selected
+        },
+        "catalogue": definition.get("catalogue"),
+    }
+
+
 def _check_crs(crs, source):
     if not crs:
         raise SourceError(f"{source}: the table has a geometry but no CRS")
@@ -438,6 +453,7 @@ def to_parquet(
     primary_key=None,
     columns=None,
     column_types=None,
+    table_definition=None,
 ):
     """Write a source table to a GeoParquet 2.0 file, returning out_path.
 
@@ -446,6 +462,8 @@ def to_parquet(
     source_etag). primary_key: checked (not null, unique) and recorded. columns:
     lowercase names of the columns to write (default all), in the source's order.
     column_types: {column: arrow type alias (eg "int32")} to cast columns to.
+    table_definition: a BC Data Catalogue record (bcdata.bcdc.get_table_definition),
+    to describe the table and its columns in the footer as bcdata does.
     """
     column_types = column_types or {}
     layer = find_table(gdal_path, source_table)
@@ -501,11 +519,8 @@ def to_parquet(
                 "primary_key": primary_key,
                 "columns_selected": columns,
                 "column_types": column_types or None,
-                # no catalogue record: the same fields as bcdata's footer, empty
-                "description": None,
-                "comments": None,
-                "columns": {},
-                "catalogue": None,
+                # as bcdata's footer, from the catalogue record if given
+                **_describe(table_definition, selected),
                 "schema_hash": schema_hash(fields),
             }
             hasher = ContentHasher(footer["schema_hash"], fields)
