@@ -1685,7 +1685,6 @@ def describe_partitioned(table, partitions, primary_key):
     return {
         "path": "/".join(partition_parts(table)) + "/",
         "size": sum(p["size"] for p in partitions.values()),
-        "etag": None,
         "changes": "/".join(change_summary_parts(table)),
         "feature_count": state["feature_count"],
         "geometry_types": sorted(types) if types else None,

@@ -492,7 +492,7 @@ Each table's entry:
 | `source_checked` | file sources: `{source_etag, options}` at the last check that read the source |
 
 A partitioned table's own `path` is its folder of partitions (ending `/`), `size` their
-total, `etag` null, `feature_count` their total, `bbox` and `geometry_types` their union,
+total, no `etag` (each partition has its own), `feature_count` their total, `bbox` and `geometry_types` their union,
 `downloaded` the latest of theirs, and `content_hash` the table's (see
 [Partitioned tables](#partitioned-tables)). Each check lists the folder and reads every
 partition's footer.

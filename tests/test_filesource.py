@@ -491,6 +491,7 @@ def test_partitioned_initial_load(tmp_path, dest):
     assert (meta["partition"], meta["feature_count"], meta["source_table"]) == ("AAAA", 2, "AAAA")
     entry = manifest_entry(dest)
     assert entry["path"] == f"{STREAMS}/{STREAMS}/"
+    assert "etag" not in entry  # a folder: each partition has its own
     assert entry["feature_count"] == 3
     assert entry["status"] == "initial"
     assert sorted(entry["partitions"]) == ["AAAA", "BBBB"]
