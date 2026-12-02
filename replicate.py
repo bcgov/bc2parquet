@@ -116,9 +116,8 @@ MANIFEST_FIELDS = (
     "checked",
     "changed",
     "last_failure",
-    # partitioned tables
-    "source_checked",
-    "partitions",
+    "source_checked",  # file sources
+    "partitions",  # partitioned tables
 )
 
 # --validate: distinct from the exit code of an unhandled exception (1), so CI can
@@ -603,32 +602,6 @@ def read_bcdata_metadata(source):
 # encodes it (native Parquet GEOMETRY type, CRS as PROJJSON, "geo" metadata)
 # ---------------------------------------------------------------------------
 
-GEOPARQUET_VERSION = "2.0.0"
-
-# shapely type id -> GeoParquet geometry_types name
-GEOMETRY_TYPE_NAMES = {
-    0: "Point",
-    1: "LineString",
-    2: "LineString",  # LinearRing
-    3: "Polygon",
-    4: "MultiPoint",
-    5: "MultiLineString",
-    6: "MultiPolygon",
-    7: "GeometryCollection",
-}
-
-
-def _geometry_summary(geoms):
-    """(GeoParquet geometry type names, bounds) of the present, non-empty geometries"""
-    present = ~(shapely.is_missing(geoms) | shapely.is_empty(geoms))
-    if not present.any():
-        return [], None
-    g = geoms[present]
-    type_ids = shapely.get_type_id(g).tolist()
-    has_z = shapely.has_z(g).tolist()
-    types = {GEOMETRY_TYPE_NAMES[t] + (" Z" if z else "") for t, z in set(zip(type_ids, has_z))}
-    return sorted(types), [float(v) for v in shapely.total_bounds(g)]
-
 
 def write_geodataframe(gdf, path):
     """Write a GeoDataFrame to a GeoParquet 2.0 file in its current row order, in one
@@ -637,7 +610,11 @@ def write_geodataframe(gdf, path):
     if gdf.crs is None:
         raise ValueError("GeoDataFrame has no CRS")
     geoms = numpy.asarray(gdf.geometry, dtype=object)
-    geometry_types, bbox = _geometry_summary(geoms)
+    present = ~(shapely.is_missing(geoms) | shapely.is_empty(geoms))
+    types, bbox = filesource.geometry_summary(geoms, present)
+    geometry_types = sorted(types)
+    if bbox is not None:
+        bbox = [float(v) for v in bbox]
     crs_json = gdf.crs.to_json_dict()
     geom_type = ga.wkb().with_crs(json.dumps(crs_json))
     wkb = pyarrow.array(shapely.to_wkb(geoms).tolist(), type=pyarrow.binary())
@@ -645,7 +622,11 @@ def write_geodataframe(gdf, path):
     # bbox is optional, but must have 4 (or 6) values: left out when there are no geometries
     if bbox is not None:
         column["bbox"] = bbox
-    geo = {"version": GEOPARQUET_VERSION, "primary_column": name, "columns": {name: column}}
+    geo = {
+        "version": filesource.GEOPARQUET_VERSION,
+        "primary_column": name,
+        "columns": {name: column},
+    }
     # dropping the geometry column leaves a plain pandas DataFrame
     table = pyarrow.Table.from_pandas(gdf.drop(columns=name), preserve_index=False)
     table = table.add_column(
@@ -1294,11 +1275,13 @@ class Download:
         return partition_names(fields, filesource.list_tables(path))
 
     def source_state(self, table):
-        """A partitioned table's source ETag and options (as its manifest entry's
-        source_checked records them): the downloaded source's, or else from a HEAD
-        request"""
+        """A file source's ETag and the table's options, as its manifest entry's
+        source_checked records them (None for a WFS table). The downloaded source's
+        ETag, or else one from a HEAD request"""
         fields = self.config[table]
-        source = fields["source"]
+        source = fields.get("source")
+        if source is None:
+            return None
         current = self.sources.current
         if current and current[0] == source:
             info = current[3]
@@ -1308,39 +1291,25 @@ class Download:
             info = self.source_info[source]
         return {
             "source_etag": info.get("etag"),
-            "options": {k: fields.get(k) for k in PARTITION_OPTIONS},
+            "options": {k: fields.get(k) for k in SOURCE_OPTIONS},
         }
-
-    def is_current(self, table, mirror_meta):
-        """Whether a file source's mirror file is current: the source's ETag and the
-        table's options are those it was written from"""
-        fields = self.config[table]
-        if "source" not in fields:
-            return False
-        source = fields["source"]
-        if source not in self.source_info:
-            self.source_info[source] = filesource.source_info(source)
-        etag = self.source_info[source].get("etag")
-        written = (
-            mirror_meta.get("source_url"),
-            mirror_meta.get("source_etag"),
-            (mirror_meta.get("source_table") or "").lower(),
-            mirror_meta.get("primary_key"),
-            mirror_meta.get("columns_selected"),
-            mirror_meta.get("column_types"),
-        )
-        wanted = (
-            source,
-            etag,
-            source_table(table, fields).lower(),
-            fields.get("primary_key"),
-            fields.get("columns"),
-            fields.get("column_types") or None,
-        )
-        return etag is not None and written == wanted
 
     def close(self):
         self.sources.close()
+
+
+# the options a file source's files are written with: a change to one rewrites them
+SOURCE_OPTIONS = ("source_table", "partition_tables", "primary_key", "columns", "column_types")
+
+
+def source_unchanged(dest, table, download):
+    """Whether a file source's ETag and the table's options are those its last check
+    recorded (the manifest's source_checked), so it needn't be downloaded"""
+    source_state = getattr(download, "source_state", None)
+    state = source_state(table) if source_state else None
+    if not state or not state["source_etag"]:
+        return False
+    return read_manifest(dest)["tables"].get(table, {}).get("source_checked") == state
 
 
 def run_order(config, tables):
@@ -1355,7 +1324,6 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
     keys = key_config(table, fields, table_metadata)
     if "partition_tables" in fields:
         return replicate_partitioned(dest, table, fields, now, download, keys)
-    timestamp = now.strftime("%Y%m%dT%H%M%SZ")
     with tempfile.TemporaryDirectory(prefix="bcdata_replicate_") as tmpdir:
         mirror = dest.read_footer(*mirror_parts(table))
         previous_meta = read_bcdata_metadata(mirror[0]) if mirror else None
@@ -1376,26 +1344,20 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
 
         def save_trimmed_log():
             # the log without the dropped row, when no row is added to it
-            if not trimmed:
-                return
-            log_local = os.path.join(tmpdir, "change_log.parquet")
-            write_change_log(change_log, log_local)
-            dest.upload(log_local, *change_log_parts(table))
-            summary = change_summary(table, change_log)
-            dest.write_json(summary, *change_summary_parts(table), sort_keys=False)
-            delete_records_file(dest, table, dropped)
+            if trimmed:
+                upload_change_log(dest, table, change_log, tmpdir)
+                delete_records_file(dest, table, dropped)
 
-        # a file source can tell that it is unchanged without being downloaded
-        is_current = getattr(download, "is_current", None)
-        if previous_meta and is_current and is_current(table, previous_meta):
+        if previous_meta and not trimmed and source_unchanged(dest, table, download):
             log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
-            save_trimmed_log()
             entry["status"] = "unchanged"
             return entry
 
         new_path = os.path.join(tmpdir, "current.parquet")
         download(table, out_path=new_path)
         new_meta = read_bcdata_metadata(new_path)
+        if "source" in fields:
+            entry["source_checked"] = download.source_state(table)
         # check every download, not only changed ones, so a key that stops being
         # unique is reported the first time it happens
         if keys.hash_columns and not keys.allow_duplicates:
@@ -1440,19 +1402,7 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             )
         rekeyed = check_key(table, keys, change_log, fields.get("rekey", False))
 
-        row = {
-            "_commit_timestamp": now,
-            "rekeyed": rekeyed,
-            "key_column": keys.column,
-            "key_generated": bool(keys.hash_columns),
-            "hash_columns": keys.hash_columns,
-            "allow_duplicates": keys.allow_duplicates,
-            "metadata_changed": changed_metadata,
-            "bcdata_version": bcdata.__version__,
-        }
-        for prefix, meta in (("previous", previous_meta), ("current", new_meta)):
-            for k in ("content_hash", "schema_hash", "feature_count", "downloaded"):
-                row[f"{prefix}_{k}"] = (meta or {}).get(k)
+        row = change_row(now, keys, rekeyed, previous_meta, new_meta, changed_metadata)
         changes = None
         if previous_meta is None:
             log.info(f"{table}: initial load ({new_meta['feature_count']} features)")
@@ -1485,25 +1435,9 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             counts = {k: summary[k] for k in ("inserted", "deleted", "updated", "duplicates")}
             log.info(f"{table}: changed {counts}")
 
-        # write everything locally before uploading anything, so a failure doesn't
-        # leave a records file the log doesn't list. Then upload the records file,
-        # the log, and the mirror file last, so every uploaded mirror file has a
-        # change log row
-        records_local = records_parts = None
-        if changes is not None:
-            row["records_file"] = f"changes/{timestamp}.parquet"
-            records_parts = (table, "changes", f"{timestamp}.parquet")
-            records_local = os.path.join(tmpdir, "records.parquet")
-            write_records(changes, records_local)
-        log_local = os.path.join(tmpdir, "change_log.parquet")
-        schema = change_log_schema(key_type(new_path, keys))
-        log_table = append_change_log(change_log, row, schema, log_local)
-        summary = change_summary(table, log_table)
-        if records_local:
-            dest.upload(records_local, *records_parts)
-        dest.upload(log_local, *change_log_parts(table))
-        dest.write_json(summary, *change_summary_parts(table), sort_keys=False)
+        log_change(dest, table, tmpdir, change_log, row, changes, key_type(new_path, keys))
         delete_records_file(dest, table, dropped)
+        # the mirror file last, so every uploaded mirror file has a change log row
         uploaded = dest.upload(new_path, *mirror_parts(table))
         entry.update(describe_file(table, pq.read_metadata(new_path)))
         # the object's size and ETag (as a HEAD request returns it), so readers can
@@ -1513,6 +1447,54 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
         entry["status"] = row["kind"]
         entry["changed"] = now.isoformat(timespec="seconds")
         return entry
+
+
+def change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed):
+    """A change log row's fields describing the check, its key and the two versions"""
+    row = {
+        "_commit_timestamp": now,
+        "rekeyed": rekeyed,
+        "key_column": keys.column,
+        "key_generated": bool(keys.hash_columns),
+        "hash_columns": keys.hash_columns,
+        "allow_duplicates": keys.allow_duplicates,
+        "metadata_changed": metadata_changed,
+        "bcdata_version": bcdata.__version__,
+    }
+    for prefix, meta in (("previous", previous_meta), ("current", new_meta)):
+        for k in ("content_hash", "schema_hash", "feature_count", "downloaded"):
+            row[f"{prefix}_{k}"] = (meta or {}).get(k)
+    return row
+
+
+def log_change(dest, table, tmpdir, change_log, row, changes, key_type, partitions=None):
+    """Add row to the change log (None: a new log) and upload, in order: the change
+    records file (if changes isn't None), the log, and changes.json. Callers upload
+    the mirror file(s) after this.
+
+    Everything is written locally first, so a failure doesn't leave a records file
+    the log doesn't list. partitions: see write_change_log.
+    """
+    records_local = None
+    if changes is not None:
+        row["records_file"] = f"changes/{row['_commit_timestamp']:%Y%m%dT%H%M%SZ}.parquet"
+        records_local = os.path.join(tmpdir, "records.parquet")
+        write_records(changes, records_local)
+    log_local = os.path.join(tmpdir, "change_log.parquet")
+    schema = change_log_schema(key_type)
+    log_table = append_change_log(change_log, row, schema, log_local, partitions)
+    if records_local:
+        dest.upload(records_local, table, *row["records_file"].split("/"))
+    dest.upload(log_local, *change_log_parts(table))
+    dest.write_json(change_summary(table, log_table), *change_summary_parts(table), sort_keys=False)
+
+
+def upload_change_log(dest, table, log_table, tmpdir):
+    """Write and upload a change log as it is (no row added), and its changes.json"""
+    log_local = os.path.join(tmpdir, "change_log.parquet")
+    write_change_log(log_table, log_local)
+    dest.upload(log_local, *change_log_parts(table))
+    dest.write_json(change_summary(table, log_table), *change_summary_parts(table), sort_keys=False)
 
 
 def drop_last_change(dest, table, tmpdir):
@@ -1572,10 +1554,6 @@ def describe_file(table, footer):
 # ---------------------------------------------------------------------------
 # partitioned tables
 # ---------------------------------------------------------------------------
-
-
-# the options a partitioned table's partitions are written with
-PARTITION_OPTIONS = ("partition_tables", "primary_key", "columns", "column_types")
 
 
 def partition_parts(table, partition=None):
@@ -1803,7 +1781,6 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
     changed: the next run uploads those the mirror is missing. If the source has
     changed since, the table fails, to be sorted out by hand.
     """
-    timestamp = now.strftime("%Y%m%dT%H%M%SZ")
     result = {"checked": now.isoformat(timespec="seconds")}
     with tempfile.TemporaryDirectory(prefix="bcdata_replicate_") as tmpdir:
         mirror = mirror_partitions(dest, table)
@@ -1815,17 +1792,7 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         change = last_change(log_footer[0]) if log_footer else None
         unpublished = unpublished_partitions(change, mirror)
 
-        # the source's ETag and the table's options are those last checked: the
-        # source is unchanged (unchanged partitions keep the ETag they were written
-        # with, so the manifest records it rather than their footers)
-        checked = read_manifest(dest)["tables"].get(table, {}).get("source_checked")
-        if (
-            mirror
-            and not unpublished
-            and checked
-            and checked.get("source_etag")
-            and checked == download.source_state(table)
-        ):
+        if mirror and not unpublished and source_unchanged(dest, table, download):
             log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
             result["status"] = "unchanged"
             return result
@@ -1900,19 +1867,8 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
                 dest, table, os.path.join(tmpdir, "change_log_previous.parquet")
             )
         rekeyed = check_key(table, keys, change_log, fields.get("rekey", False))
-        row = {
-            "_commit_timestamp": now,
-            "rekeyed": rekeyed,
-            "key_column": keys.column,
-            "key_generated": bool(keys.hash_columns),
-            "hash_columns": keys.hash_columns,
-            "allow_duplicates": keys.allow_duplicates,
-            "metadata_changed": [] if previous_meta else None,
-            "bcdata_version": bcdata.__version__,
-        }
-        for prefix, meta in (("previous", previous_meta), ("current", new_meta)):
-            for k in ("content_hash", "schema_hash", "feature_count", "downloaded"):
-                row[f"{prefix}_{k}"] = (meta or {}).get(k)
+        metadata_changed = [] if previous_meta else None
+        row = change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed)
         changes = None
         if previous_meta is None:
             log.info(f"{table}: initial load ({new_meta['feature_count']} features)")
@@ -1942,22 +1898,8 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
             counts = {k: summary[k] for k in ("inserted", "deleted", "updated", "duplicates")}
             log.info(f"{table}: changed {counts} in {len(changed)} partitions")
 
-        # as replicate_table: the records file, then the log, then the partitions
-        records_local = records_parts = None
-        if changes is not None:
-            row["records_file"] = f"changes/{timestamp}.parquet"
-            records_parts = (table, "changes", f"{timestamp}.parquet")
-            records_local = os.path.join(tmpdir, "records.parquet")
-            write_records(changes, records_local)
-        log_local = os.path.join(tmpdir, "change_log.parquet")
-        schema = change_log_schema(key_type(next(iter(new.values())), keys))
-        log_table = append_change_log(change_log, row, schema, log_local, changed)
-        if records_local:
-            dest.upload(records_local, *records_parts)
-        dest.upload(log_local, *change_log_parts(table))
-        dest.write_json(
-            change_summary(table, log_table), *change_summary_parts(table), sort_keys=False
-        )
+        key = key_type(next(iter(new.values())), keys)
+        log_change(dest, table, tmpdir, change_log, row, changes, key, partitions=changed)
         partitions = upload_partitions(changed)
         result.update(describe_partitioned(table, partitions, fields.get("primary_key")))
         result.update(status=row["kind"], changed=now.isoformat(timespec="seconds"))

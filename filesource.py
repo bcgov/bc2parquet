@@ -301,7 +301,7 @@ def _geometry_type_name(type_id, has_z, has_m):
     return GEOMETRY_TYPE_NAMES[type_id] + (f" {suffix}" if suffix else "")
 
 
-def _geometry_summary(geoms, present):
+def geometry_summary(geoms, present):
     """(set of GeoParquet geometry type names, bounds) of the present geometries"""
     if not present.any():
         return set(), None
@@ -560,7 +560,7 @@ def _stage(gdal_path, layer, selected, available, spatial, staging):
                         wkb = wkb.storage
                     geoms = shapely.from_wkb(wkb.to_numpy(zero_copy_only=False))
                     present = ~(shapely.is_missing(geoms) | shapely.is_empty(geoms))
-                    types, bounds = _geometry_summary(geoms, present)
+                    types, bounds = geometry_summary(geoms, present)
                     geometry_types |= types
                     if bounds is not None:
                         bbox = (

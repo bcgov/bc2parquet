@@ -136,10 +136,11 @@ primary_key = "waterbody_poly_id"
   encrypted zips, so the geodatabase is extracted
 
 Tables sharing a source must share a schedule. A run checks them together and downloads
-the source once. If the source's ETag (a local file: its size and modification time) and
-the table's options (`source_table`, `primary_key`, `columns`, `column_types`) are those its
-mirror file was written from, the table is recorded as
-unchanged without downloading the source.
+the source once. Each check that reads the source records its ETag (a local file: its
+size and modification time) and the table's options (`source_table`, `partition_tables`,
+`primary_key`, `columns`, `column_types`) in the table's manifest entry
+(`source_checked`). While both are unchanged, the table is recorded as unchanged without
+downloading the source.
 
 Name a table after its BCGW object (eg `whse_basemapping.fwa_lakes_poly`) only if the
 file's schema matches it. Otherwise name it after the file: the Digital Road Atlas
@@ -178,11 +179,10 @@ table is still checked and logged as one table:
   where the source's differ.
 - A source matching no tables fails the table, rather than remove every partition.
 
+As for other file sources, the source isn't downloaded while its ETag and the table's
+options are unchanged (and no partitions are waiting to be uploaded, see below).
 Unchanged partitions aren't replaced, so their footers keep the source ETag they were
-written with. The table's manifest entry records the source's ETag and the table's options
-(`partition_tables`, `primary_key`, `columns`, `column_types`) at each check instead
-(`source_checked`), and the source isn't downloaded while those are unchanged (and no
-partitions are waiting to be uploaded, see below).
+written with.
 
 The partitions are uploaded after the change log, one by one, so while a change is being
 uploaded, or after a run that failed part way through, the mirror has some partitions
@@ -465,7 +465,7 @@ Each table's entry:
 | `checked` | time of the last successful check |
 | `changed` | time of the last change (the last change log row) |
 | `last_failure` | `{"time": …, "error": …}` if the last check failed; absent otherwise |
-| `source_checked` | partitioned tables: `{source_etag, options}` at the last check that read the source |
+| `source_checked` | file sources: `{source_etag, options}` at the last check that read the source |
 | `partitions` | partitioned tables: `{partition: {path, size, etag, feature_count, schema_hash, content_hash, downloaded, geometry_types, bbox}}`, each as for a table's mirror file |
 
 A partitioned table's own `path` is its folder of partitions (ending `/`), `size` their

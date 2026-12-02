@@ -297,7 +297,7 @@ def test_geometry_type_names():
             None,
         ]
     )
-    types, bbox = filesource._geometry_summary(geoms, ~shapely.is_missing(geoms))
+    types, bbox = filesource.geometry_summary(geoms, ~shapely.is_missing(geoms))
     assert types == {"MultiLineString ZM", "Point M", "Point"}
     assert list(bbox) == [1000000, 1000000, 1000100, 1000000]
 
