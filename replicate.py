@@ -349,17 +349,19 @@ class Destination:
             return False
         return True
 
-    def read_bcdata_metadata(self, *parts):
-        """bcdata footer metadata of a parquet file, or None if there is no file.
+    def read_footer(self, *parts):
+        """(parquet FileMetaData, obstore head result) of a parquet file, or None if
+        there is no file.
 
         Reads only the footer: a parquet file ends with the footer, its length (4
         bytes, little endian) and the magic bytes PAR1.
         """
         key = self.key(*parts)
         try:
-            size = obstore.head(self.store, key)["size"]
+            head = obstore.head(self.store, key)
         except FileNotFoundError:
             return None
+        size = head["size"]
         if size < 12:  # the magic bytes at both ends, and the footer length
             raise ValueError(f"{self.url(*parts)} is not a parquet file")
         tail = bytes(obstore.get_range(self.store, key, start=size - 8, end=size))
@@ -367,7 +369,15 @@ class Destination:
         if tail[4:] != b"PAR1" or length > size - 12:
             raise ValueError(f"{self.url(*parts)} is not a parquet file")
         footer = bytes(obstore.get_range(self.store, key, start=size - 8 - length, end=size - 8))
-        return read_bcdata_metadata(io.BytesIO(b"PAR1" + footer + tail))
+        return pq.read_metadata(io.BytesIO(b"PAR1" + footer + tail)), head
+
+    def read_bcdata_metadata(self, *parts):
+        """bcdata footer metadata of a parquet file, or None if there is no file"""
+        found = self.read_footer(*parts)
+        return read_bcdata_metadata(found[0]) if found else None
+
+    def delete(self, *parts):
+        obstore.delete(self.store, self.key(*parts))
 
     def download(self, local_path, *parts):
         result = obstore.get(self.store, self.key(*parts))
@@ -403,8 +413,11 @@ class Destination:
 
 
 def read_bcdata_metadata(source):
-    """The "bcdata" footer metadata written by bcdata.to_parquet"""
-    metadata = pq.read_metadata(source).metadata or {}
+    """The "bcdata" footer metadata written by bcdata.to_parquet. source: a path, a
+    file-like object, or a pyarrow FileMetaData"""
+    if not isinstance(source, pq.FileMetaData):
+        source = pq.read_metadata(source)
+    metadata = source.metadata or {}
     if b"bcdata" not in metadata:
         raise ValueError("parquet file has no bcdata metadata")
     return json.loads(metadata[b"bcdata"])
@@ -552,9 +565,13 @@ def count_duplicates(path, hash_columns):
     fit_changedetector's hashing precision count as distinct here.
     """
     columns = ", ".join(f'"{c}"' for c in hash_columns)
+    # SELECT DISTINCT, not count(DISTINCT col): count skips nulls, so with one column
+    # every null would count as a duplicate. DISTINCT treats nulls as equal, like
+    # fit_changedetector's keys
     with duckdb.connect() as con:
         return con.sql(
-            f"SELECT count(*) - count(DISTINCT ({columns})) FROM read_parquet(?)",
+            f"SELECT (SELECT count(*) FROM read_parquet($1)) - "
+            f"(SELECT count(*) FROM (SELECT DISTINCT {columns} FROM read_parquet($1)))",
             params=[str(path)],
         ).fetchall()[0][0]
 
@@ -938,6 +955,44 @@ def check_key(table, keys, change_log, rekey):
     return True
 
 
+# change log footer key: the mirror file its last row describes (content_hash and
+# downloaded of the file uploaded after the log). A run that logs a change but fails
+# to upload the mirror file leaves a log whose last row the mirror doesn't match
+LAST_CHANGE_KEY = b"last_change"
+
+
+def write_change_log(log_table, local_path):
+    """Write a change log, recording its last row's mirror file in the footer"""
+    last = log_table.slice(log_table.num_rows - 1).to_pylist()[0] if log_table.num_rows else {}
+    last_change = {
+        "content_hash": last.get("current_content_hash"),
+        "downloaded": last.get("current_downloaded"),
+        "records_file": last.get("records_file"),
+    }
+    pq.write_table(
+        log_table.replace_schema_metadata({LAST_CHANGE_KEY: json.dumps(last_change)}),
+        local_path,
+        **PARQUET_COMPRESSION,
+    )
+
+
+def last_change(log_footer):
+    """The last_change footer entry of a change log (FileMetaData), or None for a log
+    written without one"""
+    raw = (log_footer.metadata or {}).get(LAST_CHANGE_KEY)
+    return json.loads(raw) if raw else None
+
+
+def is_published(change, mirror_meta):
+    """Whether the mirror file is the one a change log's last row describes"""
+    if change is None:
+        return True  # no record of it: assume so
+    return bool(mirror_meta) and (
+        (mirror_meta["content_hash"], mirror_meta.get("downloaded"))
+        == (change["content_hash"], change["downloaded"])
+    )
+
+
 def append_change_log(change_log, row, schema, local_path):
     """Write the change log (or None) with a row added, to local_path.
 
@@ -958,7 +1013,7 @@ def append_change_log(change_log, row, schema, local_path):
                 [_keys_as_strings(change_log), _keys_as_strings(log_table)],
                 promote_options="permissive",
             )
-    pq.write_table(log_table, local_path, **PARQUET_COMPRESSION)
+    write_change_log(log_table, local_path)
     return log_table
 
 
@@ -999,9 +1054,33 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
                     "another record. Add columns to hash_columns, or set "
                     "allow_duplicates = true"
                 )
-        previous_meta = dest.read_bcdata_metadata(*mirror_parts(table))
-        # the mirror file's fields (describe_file) change only when it is replaced
+        mirror = dest.read_footer(*mirror_parts(table))
+        previous_meta = read_bcdata_metadata(mirror[0]) if mirror else None
         entry = {"checked": now.isoformat(timespec="seconds")}
+        if mirror:
+            # refreshed on every check, so the manifest catches up with a mirror file
+            # whose upload a failed run didn't record
+            entry.update(describe_mirror_file(table, *mirror))
+
+        # a change logged by a run that failed before uploading its mirror file:
+        # drop it, it's compared again below
+        change_log = None
+        dropped = None  # the dropped row's records file
+        log_footer = dest.read_footer(*change_log_parts(table))
+        trimmed = bool(log_footer) and not is_published(last_change(log_footer[0]), previous_meta)
+        if trimmed:
+            change_log, dropped = drop_last_change(dest, table, tmpdir)
+
+        def save_trimmed_log():
+            # the log without the dropped row, when no row is added to it
+            if not trimmed:
+                return
+            log_local = os.path.join(tmpdir, "change_log.parquet")
+            write_change_log(change_log, log_local)
+            dest.upload(log_local, *change_log_parts(table))
+            summary = change_summary(table, change_log)
+            dest.write_json(summary, *change_summary_parts(table), sort_keys=False)
+            delete_records_file(dest, table, dropped)
 
         same_content = bool(previous_meta) and (
             previous_meta["content_hash"] == new_meta["content_hash"]
@@ -1015,6 +1094,7 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
                     f"{table}: unchanged, but no catalogue record in the download "
                     "(catalogue unavailable?), mirror metadata not compared"
                 )
+                save_trimmed_log()
                 entry["status"] = "unchanged"
                 return entry
             raise CatalogueMissingError(
@@ -1024,13 +1104,15 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
         changed_metadata = metadata_changes(previous_meta, new_meta) if previous_meta else None
         if same_content and not changed_metadata:
             log.info(f"{table}: unchanged ({new_meta['feature_count']} features)")
+            save_trimmed_log()
             entry["status"] = "unchanged"
             return entry
 
         # before diffing: a changed key needs rekey
-        change_log = read_change_log(
-            dest, table, os.path.join(tmpdir, "change_log_previous.parquet")
-        )
+        if log_footer and not trimmed:
+            change_log = read_change_log(
+                dest, table, os.path.join(tmpdir, "change_log_previous.parquet")
+            )
         rekeyed = check_key(table, keys, change_log, fields.get("rekey", False))
 
         row = {
@@ -1097,8 +1179,9 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             dest.upload(records_local, *records_parts)
         dest.upload(log_local, *change_log_parts(table))
         dest.write_json(summary, *change_summary_parts(table), sort_keys=False)
+        delete_records_file(dest, table, dropped)
         uploaded = dest.upload(new_path, *mirror_parts(table))
-        entry.update(describe_file(table, new_path, new_meta))
+        entry.update(describe_file(table, pq.read_metadata(new_path)))
         # the object's size and ETag (as a HEAD request returns it), so readers can
         # tell whether a copy is current without reading the file
         entry["size"] = os.path.getsize(new_path)
@@ -1108,8 +1191,36 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
         return entry
 
 
-def describe_file(table, path, meta):
-    """Manifest fields describing a table's mirror file (from its footer)"""
+def drop_last_change(dest, table, tmpdir):
+    """The table's change log without its last row, which describes a mirror file
+    that was never uploaded, and that row's records file (or None)"""
+    change_log = read_change_log(dest, table, os.path.join(tmpdir, "change_log_previous.parquet"))
+    last = change_log.slice(change_log.num_rows - 1).to_pylist()[0]
+    log.warning(
+        f"{table}: dropping the change logged at {last['_commit_timestamp'].isoformat()}, "
+        "its mirror file was never uploaded"
+    )
+    return change_log.slice(0, change_log.num_rows - 1), last.get("records_file")
+
+
+def delete_records_file(dest, table, records_file):
+    if records_file:
+        dest.delete(table, *records_file.split("/"))
+
+
+def describe_mirror_file(table, footer, head):
+    """Manifest fields of a table's mirror file in the destination, from its footer
+    (FileMetaData) and head (obstore head result)"""
+    return {
+        **describe_file(table, footer),
+        "size": head["size"],
+        "etag": head.get("e_tag"),
+    }
+
+
+def describe_file(table, footer):
+    """Manifest fields describing a table's mirror file, from its footer (FileMetaData)"""
+    meta = read_bcdata_metadata(footer)
     fields = {
         "path": "/".join(mirror_parts(table)),
         "changes": "/".join(change_summary_parts(table)),
@@ -1124,7 +1235,7 @@ def describe_file(table, path, meta):
     fields["catalogue_url"] = catalogue.get("url")
     fields["license"] = catalogue.get("license")
     fields["publisher"] = catalogue.get("publisher")
-    geo = json.loads((pq.read_metadata(path).metadata or {}).get(b"geo", b"null"))
+    geo = json.loads((footer.metadata or {}).get(b"geo", b"null"))
     if geo:
         column = geo["columns"][geo["primary_column"]]
         fields["geometry_types"] = column.get("geometry_types")
