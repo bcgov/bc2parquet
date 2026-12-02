@@ -115,7 +115,8 @@ def listed(dest, *parts):
 
 
 def manifest_tables(dest):
-    return dest.read_json("manifest.json")["tables"]
+    """The manifest's entries, with their replication state fields beside the others"""
+    return replicate.read_manifest(dest)["tables"]
 
 
 def changes(dest, table):
@@ -784,9 +785,15 @@ def test_manifest(dest, download):
     assert entry["license"] == {"title": "OGL-BC"}
     assert entry["geometry_types"] == ["Point"]
     assert entry["bbox"] == [1000001.0, 1000000.0, 1000003.0, 1000000.0]
-    assert entry["replicated"] is True
-    assert entry["status"] == "initial"
-    assert entry["checked"] == entry["changed"] == NOW.isoformat()
+    # the replication state, grouped and last
+    assert list(entry)[-1] == "replication"
+    assert entry["replication"] == {
+        "replicated": True,
+        "status": "initial",
+        "checked": NOW.isoformat(),
+        "changed": NOW.isoformat(),
+    }
+    assert not set(replicate.STATE_FIELDS) & set(entry)
 
 
 def test_manifest_unchanged_keeps_file_fields(dest, download):

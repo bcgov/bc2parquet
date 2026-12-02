@@ -169,7 +169,7 @@ def test_initial_load(tmp_path, dest):
         {"edge_type": 1100, "edge_description": "bank"},
     ]
 
-    manifest = dest.read_json("manifest.json")["tables"]
+    manifest = replicate.read_manifest(dest)["tables"]
     assert manifest[LAKES]["source_url"] == source
     assert manifest[LAKES]["primary_key"] == "waterbody_poly_id"
     assert manifest[LAKES]["status"] == "initial"
@@ -206,7 +206,7 @@ def test_unchanged_source_not_downloaded(tmp_path, dest, monkeypatch):
     monkeypatch.setattr(filesource.Sources, "open", fail)
     later = NOW + timedelta(days=30)
     assert run(dest, config, now=later) == {}
-    entry = dest.read_json("manifest.json")["tables"][LAKES]
+    entry = replicate.read_manifest(dest)["tables"][LAKES]
     assert (entry["status"], entry["checked"]) == ("unchanged", later.isoformat())
     # the options it was written with changed: downloaded again
     config[LAKES]["columns"] = ["waterbody_poly_id", "gnis_name_1"]
@@ -472,7 +472,7 @@ def partition_footer(dest, name):
 
 
 def manifest_entry(dest):
-    return dest.read_json("manifest.json")["tables"][STREAMS]
+    return replicate.read_manifest(dest)["tables"][STREAMS]
 
 
 def test_partitioned_initial_load(tmp_path, dest):
@@ -747,7 +747,7 @@ def test_catalogue(tmp_path, dest, lookups):
     assert meta["description"] == "Lakes of BC"
     assert meta["columns"] == {"waterbody_poly_id": "the lake's id"}
     assert meta["catalogue"]["title"] == "Freshwater Atlas - Lakes"
-    entry = dest.read_json("manifest.json")["tables"][LAKES]
+    entry = replicate.read_manifest(dest)["tables"][LAKES]
     assert (entry["title"], entry["publisher"]) == ("Freshwater Atlas - Lakes", "GeoBC")
     row = changes(dest, LAKES)[-1]
     assert (row["kind"], row["metadata_changed"]) == (

@@ -92,8 +92,8 @@ MANIFEST_VERSION = 1
 # Content-Type of uploaded files, by extension (object stores default to
 # application/octet-stream, which browsers download rather than display)
 CONTENT_TYPES = {".json": "application/json", ".parquet": "application/vnd.apache.parquet"}
-# order of a table's fields in the manifest: what it is, its mirror file, then its
-# replication status
+# order of a table's fields in the manifest: what it is, its mirror file, its
+# replication state, then a partitioned table's partitions
 MANIFEST_FIELDS = (
     "title",
     "catalogue_url",
@@ -111,13 +111,19 @@ MANIFEST_FIELDS = (
     "schema_hash",
     "content_hash",
     "downloaded",
+    "replication",
+    "partitions",  # partitioned tables
+)
+# a table's replication state, under "replication" in the manifest (other fields
+# describe the table and its files). The script works on entries with these fields
+# beside the others: read_manifest and write_manifest move them
+STATE_FIELDS = (
     "replicated",
     "status",
     "checked",
     "changed",
     "last_failure",
     "source_checked",  # file sources
-    "partitions",  # partitioned tables
 )
 
 # --validate: distinct from the exit code of an unhandled exception (1), so CI can
@@ -1957,7 +1963,8 @@ def catalogue_fields(catalogue):
 
 
 def read_manifest(dest):
-    """The destination's manifest.json, or a new (empty) one"""
+    """The destination's manifest.json, or a new (empty) one, with each table's
+    replication state fields beside its others"""
     manifest = dest.read_json(MANIFEST)
     if not manifest:
         return {"manifest_version": MANIFEST_VERSION, "tables": {}}
@@ -1966,11 +1973,18 @@ def read_manifest(dest):
             f"{dest.url(MANIFEST)}: manifest_version {manifest.get('manifest_version')}, "
             f"this script writes version {MANIFEST_VERSION}"
         )
+    for table, entry in manifest["tables"].items():
+        manifest["tables"][table] = {**entry, **entry.pop("replication", {})}
     return manifest
 
 
 def _ordered(entry):
-    """A manifest entry with its fields in MANIFEST_FIELDS order (any others last)"""
+    """A manifest entry as written: the state fields under "replication", and the
+    fields in MANIFEST_FIELDS (and STATE_FIELDS) order, any others last"""
+    state = {f: entry[f] for f in STATE_FIELDS if f in entry}
+    entry = {k: v for k, v in entry.items() if k not in STATE_FIELDS}
+    if state:
+        entry["replication"] = state
     order = {f: i for i, f in enumerate(MANIFEST_FIELDS)}
     return dict(sorted(entry.items(), key=lambda kv: order.get(kv[0], len(order))))
 
