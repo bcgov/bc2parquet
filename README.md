@@ -128,12 +128,17 @@ primary_key = "waterbody_poly_id"
   here (or `hash_columns`)
 - `columns`: write only these columns (eg the public portion of a distribution). The
   geometry is always written
+- `column_types`: types to cast columns to, eg `{ waterbody_poly_id = "int32" }` (arrow
+  type names). The Freshwater Atlas stores its ids as doubles. Casts are checked: a value
+  the type can't hold (eg `1.5` as an integer) fails the table. Other columns keep the
+  source's types
 - `source_password`: the environment variable holding the zip's password. GDAL can't read
   encrypted zips, so the geodatabase is extracted
 
 Tables sharing a source must share a schedule. A run checks them together and downloads
 the source once. If the source's ETag (a local file: its size and modification time) and
-the table's options are those its mirror file was written from, the table is recorded as
+the table's options (`source_table`, `primary_key`, `columns`, `column_types`) are those its
+mirror file was written from, the table is recorded as
 unchanged without downloading the source.
 
 Name a table after its BCGW object (eg `whse_basemapping.fwa_lakes_poly`) only if the
@@ -344,13 +349,13 @@ Catalogue ones empty) plus:
 | `source_table` | the table's name in the geodatabase |
 | `source_etag`, `source_last_modified` | identify the version of the zip the file was written from |
 | `columns_selected` | the `columns` option, or null for all columns |
+| `column_types` | the `column_types` option, or null |
 
-Its columns are the source's, lowercased, with the geometry (if any) last, as `geometry`.
-That includes columns the geodatabase maintains itself (eg `geometry_length`). Double
-columns whose values are all whole numbers are written as int64 and listed in
-`integer_columns_inferred`, as `bcdata.to_parquet` does for WFS tables (the Freshwater
-Atlas stores its ids as doubles). A table without a geometry (eg a code table) is plain
-Parquet, without GeoParquet metadata.
+It has no `integer_columns_inferred`: types are the source's, or those in `column_types`.
+Its columns are the source's, lowercased, with the geometry (if any) last, as `geometry`,
+without the columns the geodatabase maintains from the geometry (eg `GEOMETRY_Length`,
+`Shape_Area`). A table without a geometry (eg a code table) is plain Parquet, without
+GeoParquet metadata.
 
 ### `manifest.json`
 

@@ -55,8 +55,13 @@
 #                 table_metadata.toml). Or hash_columns, as for WFS tables
 #   columns       the columns to write (default all): eg only the public ones. The
 #                 geometry is always written
+#   column_types  types to cast columns to, eg { waterbody_poly_id = "int32" } (arrow
+#                 type names: int32, int64, float64, string, date32, ...). Checked: a
+#                 value the type can't hold (eg 1.5 as an integer) fails the table.
+#                 Other columns keep the source's types
 #
-#   Column names are lowercased, and the geometry column named geometry. Name a
+#   Column names are lowercased, and the geometry column named geometry. Columns the
+#   geodatabase maintains from the geometry (eg GEOMETRY_Length) are left out. Name a
 #   table after its BCGW object (eg whse_basemapping.fwa_lakes_poly) only if the
 #   file's schema matches it, otherwise after the file (eg transport_line)
 #
@@ -218,22 +223,26 @@ schedule = "monthly"
 
 # Freshwater Atlas (FWA_BC.zip: the tables of the FWA that aren't partitioned by
 # watershed group). The schemas match the WFS tables, so the BCGW names are used.
-# Ids are stored as doubles in the geodatabase: written as int64 (whole numbers)
+# Ids are stored as doubles in the geodatabase: column_types casts them as fwapg
+# cache.sh does (integer: int32, bigint: int64; the 20k_50k ids likewise)
 
 ["whse_basemapping.fwa_assessment_watersheds_poly"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "watershed_feature_id"
+column_types = { watershed_feature_id = "int32", watershed_group_id = "int32" }
 
 ["whse_basemapping.fwa_bays_and_channels_poly"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "bay_and_channel_id"
+column_types = { bay_and_channel_id = "int32" }
 
 ["whse_basemapping.fwa_coastlines_sp"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "linear_feature_id"
+column_types = { linear_feature_id = "int32", watershed_group_id = "int32" }
 
 ["whse_basemapping.fwa_edge_type_codes"]
 schedule = "monthly"
@@ -244,51 +253,61 @@ primary_key = "edge_type"
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
 
 ["whse_basemapping.fwa_islands_poly"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "island_id"
+column_types = { island_id = "int32" }
 
 ["whse_basemapping.fwa_lakes_poly"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
 
 ["whse_basemapping.fwa_manmade_waterbodies_poly"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
 
 ["whse_basemapping.fwa_named_point_features_sp"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "named_point_feature_id"
+column_types = { named_point_feature_id = "int32" }
 
 ["whse_basemapping.fwa_named_watersheds_poly"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "named_watershed_id"
+column_types = { named_watershed_id = "int32" }
 
 ["whse_basemapping.fwa_obstructions_sp"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "obstruction_id"
+column_types = { obstruction_id = "int32", watershed_group_id = "int32", linear_feature_id = "int64" }
 
 ["whse_basemapping.fwa_rivers_poly"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
 
 ["whse_basemapping.fwa_streams_20k_50k"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "stream_20k_50k_id"
+column_types = { stream_20k_50k_id = "int32", watershed_group_id_20k = "int32", linear_feature_id_20k = "int64" }
 
 ["whse_basemapping.fwa_waterbodies_20k_50k"]
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "waterbody_20k_50k_id"
+column_types = { waterbody_20k_50k_id = "int32", watershed_group_id_20k = "int32", waterbody_poly_id_20k = "int32" }
 
 ["whse_basemapping.fwa_waterbody_type_codes"]
 schedule = "monthly"
@@ -299,6 +318,7 @@ primary_key = "waterbody_type"
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "watershed_group_id"
+column_types = { watershed_group_id = "int32" }
 
 ["whse_basemapping.fwa_watershed_type_codes"]
 schedule = "monthly"
@@ -309,6 +329,7 @@ primary_key = "watershed_type"
 schedule = "monthly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
 
 # Digital Road Atlas: the public portion of the password protected distribution
 # (as smnorris/bcfishpass jobs/replicate_dra). Its schema differs from the BCGW's

@@ -143,9 +143,10 @@ FIELDS = {
     "source_password",
     "primary_key",
     "columns",
+    "column_types",
 }
 # fields that only file sources have
-SOURCE_FIELDS = {"source_table", "source_password", "primary_key", "columns"}
+SOURCE_FIELDS = {"source_table", "source_password", "primary_key", "columns", "column_types"}
 GEOMETRY_COLUMN = "geometry"
 # names of the generated key column, in the diff and change records only: the values
 # of the key columns as a JSON array (eg ["W0010","D",9]), or, for a key that includes
@@ -305,6 +306,23 @@ def _check_source_fields(table, fields):
         _check_columns(table, "columns", fields["columns"])
         if GEOMETRY_COLUMN in fields["columns"]:
             raise ConfigError(f"{table}: columns lists attributes only, not the geometry")
+    column_types = fields.get("column_types")
+    if column_types is not None:
+        if not isinstance(column_types, dict) or not column_types:
+            raise ConfigError(f'{table}: column_types must be a table, eg {{ id = "int32" }}')
+        for column, type_name in column_types.items():
+            if column != column.lower() or column == GEOMETRY_COLUMN:
+                raise ConfigError(
+                    f"{table}: column_types: {column!r} must be a lowercase attribute"
+                )
+            if not isinstance(type_name, str):
+                raise ConfigError(f"{table}: column_types: {column} must be a type name")
+            try:
+                filesource.arrow_type(type_name)
+            except ValueError as e:
+                raise ConfigError(f"{table}: column_types: {column}: {e}") from e
+            if "columns" in fields and column not in fields["columns"]:
+                raise ConfigError(f"{table}: column_types: {column} is not in columns")
     return primary_key
 
 
@@ -397,6 +415,7 @@ def find_source_problems(config):
             names = [*fields.get("columns", []), *filter(None, [fields.get("primary_key")])]
             for name in ("hash_columns", "ignore_columns"):
                 names += fields.get(name, [])
+            names += list(fields.get("column_types", {}))
             for column in dict.fromkeys(names):
                 if column not in columns:
                     problems.append((table, f"column `{column}` not found in {source}"))
@@ -1189,6 +1208,7 @@ class Download:
             provenance=self._provenance(fields, info),
             primary_key=fields.get("primary_key"),
             columns=fields.get("columns"),
+            column_types=fields.get("column_types"),
         )
 
     @staticmethod
@@ -1215,6 +1235,7 @@ class Download:
             (mirror_meta.get("source_table") or "").lower(),
             mirror_meta.get("primary_key"),
             mirror_meta.get("columns_selected"),
+            mirror_meta.get("column_types"),
         )
         wanted = (
             source,
@@ -1222,6 +1243,7 @@ class Download:
             source_table(table, fields).lower(),
             fields.get("primary_key"),
             fields.get("columns"),
+            fields.get("column_types") or None,
         )
         return etag is not None and written == wanted
 

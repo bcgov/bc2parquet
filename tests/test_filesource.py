@@ -63,7 +63,11 @@ def write_source(folder, tables, password=None, mtime=None):
     shutil.rmtree(folder / "build", ignore_errors=True)
     gdb.parent.mkdir(parents=True)
     for name, df in tables.items():
-        pyogrio.write_dataframe(df, gdb, layer=name, driver="OpenFileGDB")
+        options = {}
+        if isinstance(df, gpd.GeoDataFrame):
+            # Shape_Length / Shape_Area, as Esri's tools add them
+            options["layer_options"] = {"CREATE_SHAPE_AREA_AND_LENGTH_FIELDS": "YES"}
+        pyogrio.write_dataframe(df, gdb, layer=name, driver="OpenFileGDB", **options)
     zip_path = folder / "TEST.zip"
     zip_path.unlink(missing_ok=True)
     if password:
@@ -92,6 +96,7 @@ def config_for(source, **extra):
             "schedule": "monthly",
             "source": source,
             "primary_key": "waterbody_poly_id",
+            "column_types": {"waterbody_poly_id": "int32"},
             **extra,
         },
         CODES: {
@@ -134,11 +139,13 @@ def test_initial_load(tmp_path, dest):
     data = mirror_file(dest, LAKES)
     meta = pq.read_metadata(io.BytesIO(data))
     schema = pq.read_schema(io.BytesIO(data))
-    # lowercase columns, the geometry last and named geometry
-    assert schema.names[:3] == ["waterbody_poly_id", "gnis_name_1", "area_ha"]
-    assert schema.names[-1] == "geometry"
-    # whole doubles inferred as integers, as bcdata infers WFS columns
-    assert str(schema.field("waterbody_poly_id").type) == "int64"
+    # lowercase columns, the geometry last and named geometry, without the columns the
+    # geodatabase derives from the geometry
+    source_fields = pyogrio.read_info(f"/vsizip/{source}/TEST.gdb", layer="FWA_LAKES_POLY")
+    assert {"Shape_Length", "Shape_Area"} <= set(source_fields["fields"])
+    assert schema.names == ["waterbody_poly_id", "gnis_name_1", "area_ha", "geometry"]
+    # the source's types, unless given in column_types
+    assert str(schema.field("waterbody_poly_id").type) == "int32"
     assert str(schema.field("area_ha").type) == "double"
     assert json.loads(meta.metadata[b"gdal:schema"]) == {"fid": "waterbody_poly_id"}
     geo = json.loads(meta.metadata[b"geo"])
@@ -150,7 +157,7 @@ def test_initial_load(tmp_path, dest):
     assert f["source_url"] == source
     assert f["feature_count"] == 3
     assert f["primary_key"] == "waterbody_poly_id"
-    assert f["integer_columns_inferred"] == ["waterbody_poly_id"]
+    assert f["column_types"] == {"waterbody_poly_id": "int32"}
     assert f["content_hash"].startswith("sha256:")
     df = gpd.read_parquet(io.BytesIO(data))
     assert df.crs.to_epsg() == 3005
@@ -402,3 +409,39 @@ def test_find_source_problems(tmp_path):
     assert any(t == "x.missing" and "table not found" in p for t, p in problems)
     assert any(t == "y.gone" and "can't be read" in p for t, p in problems)
     assert len(problems) == 3
+
+
+def test_column_types_checked(tmp_path, dest):
+    lakes_ = lakes([1, 2], ["a", "b"])
+    lakes_["AREA_HA"] = [1.0, 2.5]
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes_})
+    config = {LAKES: config_for(source, column_types={"area_ha": "int64"})[LAKES]}
+    failures = run(dest, config)
+    assert "area_ha: can't be written as int64" in failures[LAKES]
+    config[LAKES]["column_types"] = {"waterbody_poly_id": "int64", "gnis_name_1": "large_string"}
+    assert run(dest, config) == {}
+    schema = pq.read_schema(io.BytesIO(mirror_file(dest, LAKES)))
+    assert str(schema.field("gnis_name_1").type) == "large_string"
+    # changing column_types rewrites the file, although the source is unchanged
+    config[LAKES]["column_types"] = {"waterbody_poly_id": "int32"}
+    assert run(dest, config, now=NOW + timedelta(days=31)) == {}
+    assert footer(dest, LAKES)["column_types"] == {"waterbody_poly_id": "int32"}
+
+
+@pytest.mark.parametrize(
+    "column_types, message",
+    [
+        ({"id": "integer"}, "unknown type 'integer'"),
+        ({"ID": "int32"}, "must be a lowercase attribute"),
+        ({"geometry": "binary"}, "must be a lowercase attribute"),
+        ({"other": "int32"}, "other is not in columns"),
+    ],
+)
+def test_column_types_config(column_types, message):
+    text = (
+        '["t"]\nschedule = "weekly"\nsource = "/x.zip"\nprimary_key = "id"\n'
+        'columns = ["id"]\n[t.column_types]\n'
+        + "".join(f'{k} = "{v}"\n' for k, v in column_types.items())
+    )
+    with pytest.raises(replicate.ConfigError, match=message):
+        replicate.load_config(text, table_metadata={})

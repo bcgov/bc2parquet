@@ -8,13 +8,13 @@ writes:
 - the native Parquet GEOMETRY type (CRS as PROJJSON) plus GeoParquet "geo" metadata
 - rows sorted by the Hilbert key of each geometry's bbox midpoint (ties, and tables
   without geometry, in the source's order), in row groups of ROW_GROUP_SIZE
-- double columns whose values are all whole numbers written as int64 (file
-  geodatabases often store ids as doubles; bcdata infers WFS columns the same way)
 - zstd compression, and gdal:schema "fid" for an integer primary key
 
-Column names are lowercased and the geometry column is named "geometry". Columns are
-otherwise kept as the source has them (unless a selection is given), including any
-that the geodatabase maintains itself, eg GEOMETRY_Length.
+Column names are lowercased and the geometry column is named "geometry". The columns
+the geodatabase maintains from the geometry (eg GEOMETRY_Length, Shape_Area) are
+left out. Other columns keep the source's types, unless given a type (column_types:
+eg the Freshwater Atlas stores its ids as doubles). Casts are checked: a value that
+doesn't fit the type (eg 1.5 as an integer) fails the table.
 
 The footer's FOOTER_KEY metadata describes the file as bcdata's "bcdata" key does:
 the source, the feature count, the download time, the primary key, and the
@@ -60,8 +60,9 @@ HILBERT_LEVEL = 16
 NULL_HILBERT = 2 ** (2 * HILBERT_LEVEL)  # sorts missing/empty geometries last
 _HILBERT = "__bc2parquet_hilbert"
 _SEQ = "__bc2parquet_seq"
-# integers beyond this can't all be represented as doubles
-MAX_WHOLE = 2**53
+# columns a file geodatabase maintains from the geometry, named after the geometry
+# column (lowercase)
+GEOMETRY_DERIVED = ("_length", "_area")
 
 GEOMETRY_TYPE_NAMES = {
     0: "Point",
@@ -261,10 +262,24 @@ def find_table(gdal_path, source_table):
 
 
 def table_columns(gdal_path, source_table):
-    """{lowercase column name: source column name} of a source table, and whether it
-    has a geometry"""
+    """{lowercase column name: source column name} of a source table (without the
+    columns the geodatabase derives from the geometry), and whether it has a geometry"""
     info = pyogrio.read_info(gdal_path, layer=find_table(gdal_path, source_table))
-    return {f.lower(): f for f in info["fields"]}, info["geometry_type"] is not None
+    spatial = info["geometry_type"] is not None
+    derived = set()
+    if spatial:
+        names = {(info.get("geometry_name") or "shape").lower(), "shape"}
+        derived = {n + suffix for n in names for suffix in GEOMETRY_DERIVED}
+    columns = {f.lower(): f for f in info["fields"] if f.lower() not in derived}
+    return columns, spatial
+
+
+def arrow_type(name):
+    """The arrow type of a column_types value (an arrow type alias, eg "int32")"""
+    try:
+        return pa.type_for_alias(name)
+    except (ValueError, KeyError) as e:
+        raise ValueError(f"unknown type {name!r}") from e
 
 
 # ---------------------------------------------------------------------------
@@ -396,20 +411,6 @@ def _check_crs(crs, source):
         raise SourceError(f"{source}: CRS {crs} is not EPSG:{SRID} (BC Albers)")
 
 
-def _whole_columns(con, path, names):
-    """Of these double columns, the ones whose values are all whole numbers within
-    the range doubles hold exactly (and which have a value)"""
-    if not names:
-        return []
-    checks = ", ".join(
-        f"bool_and(isfinite({_quote(c)}) AND {_quote(c)} = round({_quote(c)}) "
-        f"AND abs({_quote(c)}) < {MAX_WHOLE}) AND count({_quote(c)}) > 0"
-        for c in names
-    )
-    row = con.sql(f"SELECT {checks} FROM read_parquet(?)", params=[path]).fetchall()[0]
-    return [c for c, whole in zip(names, row, strict=True) if whole]
-
-
 def _check_primary_key(con, path, primary_key, source):
     pk = _quote(primary_key)
     nulls, dupes = con.sql(
@@ -423,7 +424,15 @@ def _check_primary_key(con, path, primary_key, source):
 
 
 def to_parquet(
-    gdal_path, source_table, out_path, *, name, provenance, primary_key=None, columns=None
+    gdal_path,
+    source_table,
+    out_path,
+    *,
+    name,
+    provenance,
+    primary_key=None,
+    columns=None,
+    column_types=None,
 ):
     """Write a source table to a GeoParquet 2.0 file, returning out_path.
 
@@ -431,7 +440,9 @@ def to_parquet(
     provenance: further footer fields describing the source (eg source_url,
     source_etag). primary_key: checked (not null, unique) and recorded. columns:
     lowercase names of the columns to write (default all), in the source's order.
+    column_types: {column: arrow type alias (eg "int32")} to cast columns to.
     """
+    column_types = column_types or {}
     layer = find_table(gdal_path, source_table)
     available, spatial = table_columns(gdal_path, layer)
     if GEOMETRY_COLUMN in available:
@@ -445,6 +456,9 @@ def to_parquet(
         selected = list(available)
     if primary_key and primary_key not in selected:
         raise SourceError(f"{gdal_path} {layer}: no primary key column {primary_key}")
+    untyped = [c for c in column_types if c not in selected]
+    if untyped:
+        raise SourceError(f"{gdal_path} {layer}: column_types for missing columns {untyped}")
 
     with tempfile.TemporaryDirectory(prefix="bc2parquet_") as tmpdir:
         staging = os.path.join(tmpdir, "staging.parquet")
@@ -456,10 +470,10 @@ def to_parquet(
             if primary_key and n_features:
                 _check_primary_key(con, staging, primary_key, f"{gdal_path} {layer}")
             staged = pq.read_schema(staging)
-            doubles = [c for c in selected if pa.types.is_float64(staged.field(c).type)]
-            integer_columns = _whole_columns(con, staging, doubles) if n_features else []
             fields = [
-                pa.field(c, pa.int64() if c in integer_columns else staged.field(c).type)
+                pa.field(
+                    c, arrow_type(column_types[c]) if c in column_types else staged.field(c).type
+                )
                 for c in selected
             ]
             if spatial:
@@ -481,7 +495,7 @@ def to_parquet(
                 "downloaded": datetime.now(tz=UTC).isoformat(timespec="seconds"),
                 "primary_key": primary_key,
                 "columns_selected": columns,
-                "integer_columns_inferred": integer_columns,
+                "column_types": column_types or None,
                 # no catalogue record: the same fields as bcdata's footer, empty
                 "description": None,
                 "comments": None,
@@ -588,7 +602,12 @@ def _write_row_groups(reader, schema, writer, hasher):
             if geometry is not None and field.name == GEOMETRY_COLUMN:
                 arr = pa.ExtensionArray.from_storage(field.type, arr)
             elif arr.type != field.type:
-                arr = arr.cast(field.type)
+                try:  # checked: fails on a value the type can't hold
+                    arr = arr.cast(field.type, safe=True)
+                except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as e:
+                    raise SourceCheckError(
+                        f"{field.name}: can't be written as {field.type}: {e}"
+                    ) from e
             arrays.append(arr)
         return pa.Table.from_arrays(arrays, schema=schema)
 
