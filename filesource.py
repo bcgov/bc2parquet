@@ -16,7 +16,7 @@ left out. Other columns keep the source's types, unless given a type (column_typ
 eg the Freshwater Atlas stores its ids as doubles). Casts are checked: a value that
 doesn't fit the type (eg 1.5 as an integer) fails the table.
 
-The footer's FOOTER_KEY metadata describes the file as bcdata's "bcdata" key does:
+The footer's "bcdata" metadata (FOOTER_KEY) describes the file as bcdata's does:
 the source, the feature count, the download time, the primary key, and the
 schema_hash and content_hash, computed as bcdata computes them (so they depend only
 on the data). The private bcdata helpers this needs are copied here (bcdata stays a
@@ -47,7 +47,9 @@ from geopandas import GeoSeries
 
 log = logging.getLogger("replicate.filesource")
 
-FOOTER_KEY = "bc2parquet"
+# the same key as bcdata.to_parquet's, so every mirror file is read alike (the
+# GeoParquet "geo" metadata's creator names the writer)
+FOOTER_KEY = "bcdata"
 GEOMETRY_COLUMN = "geometry"
 GEOPARQUET_VERSION = "2.0.0"
 SRID = 3005

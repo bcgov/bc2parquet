@@ -600,16 +600,15 @@ class Destination:
 
 
 def read_bcdata_metadata(source):
-    """The footer metadata describing a mirror file: "bcdata" (written by
-    bcdata.to_parquet) or filesource.FOOTER_KEY (by filesource.to_parquet). source:
-    a path, a file-like object, or a pyarrow FileMetaData"""
+    """The "bcdata" footer metadata describing a mirror file (written by
+    bcdata.to_parquet, or filesource.to_parquet). source: a path, a file-like
+    object, or a pyarrow FileMetaData"""
     if not isinstance(source, pq.FileMetaData):
         source = pq.read_metadata(source)
-    metadata = source.metadata or {}
-    for key in (b"bcdata", filesource.FOOTER_KEY.encode()):
-        if key in metadata:
-            return json.loads(metadata[key])
-    raise ValueError(f"parquet file has no bcdata or {filesource.FOOTER_KEY} metadata")
+    raw = (source.metadata or {}).get(b"bcdata")
+    if raw is None:
+        raise ValueError("parquet file has no bcdata metadata")
+    return json.loads(raw)
 
 
 # ---------------------------------------------------------------------------

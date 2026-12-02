@@ -399,8 +399,12 @@ Its fields include:
 
 See [bcdata's `parquet.py`](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/parquet.py) for the full list and how the hashes are computed.
 
-A file source's file has a `bc2parquet` key instead, with the same fields (the BC Data
-Catalogue ones from the `catalogue` option's record, or empty) plus:
+A file source's file, written by `filesource.py`, has the same `bcdata` key, following
+bcdata's format: the same fields (the BC Data Catalogue ones from the `catalogue`
+option's record, or empty), without the WFS query fields, `bcdata_version` and
+`integer_columns_inferred`, plus the fields below. `source_url` tells the two apart, and
+the GeoParquet `geo` metadata's `creator` names the library that wrote the file
+(`bcdata` or `bc2parquet`).
 
 | Field | |
 |---|---|
@@ -409,9 +413,9 @@ Catalogue ones from the `catalogue` option's record, or empty) plus:
 | `source_etag`, `source_last_modified` | identify the version of the zip the file was written from |
 | `columns_selected` | the `columns` option, or null for all columns |
 | `column_types` | the `column_types` option, or null |
+| `partition` | a partitioned table's partition (its source table) |
 
-It has no `integer_columns_inferred`: types are the source's, or those in `column_types`.
-Its columns are the source's, lowercased, with the geometry (if any) last, as `geometry`,
+Types are the source's, or those in `column_types`. Its columns are the source's, lowercased, with the geometry (if any) last, as `geometry`,
 without the columns the geodatabase maintains from the geometry (eg `GEOMETRY_Length`,
 `Shape_Area`). A table without a geometry (eg a code table) is plain Parquet, without
 GeoParquet metadata.

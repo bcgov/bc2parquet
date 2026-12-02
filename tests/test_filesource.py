@@ -117,9 +117,7 @@ def mirror_file(dest, table):
 
 
 def footer(dest, table):
-    return json.loads(
-        pq.read_metadata(io.BytesIO(mirror_file(dest, table))).metadata[b"bc2parquet"]
-    )
+    return json.loads(pq.read_metadata(io.BytesIO(mirror_file(dest, table))).metadata[b"bcdata"])
 
 
 def changes(dest, table):
@@ -188,7 +186,7 @@ def test_content_hash_independent_of_download(tmp_path):
         path, _ = sources.open(source)
         out = tmp_path / f"{i}.parquet"
         filesource.to_parquet(path, "fwa_lakes_poly", out, name=LAKES, provenance={})
-        hashes.append(json.loads(pq.read_metadata(out).metadata[b"bc2parquet"])["content_hash"])
+        hashes.append(json.loads(pq.read_metadata(out).metadata[b"bcdata"])["content_hash"])
         sources.close()
     assert hashes[0] == hashes[1]
 
@@ -470,7 +468,7 @@ def partitioned_config(source, **extra):
 
 def partition_footer(dest, name):
     data = dest.read_bytes(STREAMS, STREAMS, f"{name}.parquet")
-    return json.loads(pq.read_metadata(io.BytesIO(data)).metadata[b"bc2parquet"])
+    return json.loads(pq.read_metadata(io.BytesIO(data)).metadata[b"bcdata"])
 
 
 def manifest_entry(dest):
