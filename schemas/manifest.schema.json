@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "manifest.schema.json",
+  "title": "bc2parquet mirror manifest",
+  "description": "The index of a bc2parquet mirror (manifest.json at the mirror's root), also the replication script's state. One entry per table. Paths are relative to the manifest. Times are ISO 8601 in UTC.",
+  "type": "object",
+  "required": ["manifest_version", "updated", "tables"],
+  "additionalProperties": false,
+  "properties": {
+    "manifest_version": {
+      "description": "Format version of this file. The script refuses to update a manifest of another version.",
+      "const": 1
+    },
+    "updated": {
+      "description": "When the manifest was last written.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "tables": {
+      "description": "The tables, by name (lowercase, eg whse_fish.pscis_assessment_svw), sorted. Tables removed from the configuration stay listed, with replication.replicated false.",
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z0-9_.]+$"},
+      "additionalProperties": {"$ref": "#/$defs/table"}
+    }
+  },
+  "$defs": {
+    "nullableString": {"type": ["string", "null"]},
+    "geometryTypes": {
+      "description": "GeoParquet geometry type names of the geometries present, eg [\"Point\"] or [\"MultiLineString Z\"]. Absent for a table without a geometry.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(Point|LineString|Polygon|MultiPoint|MultiLineString|MultiPolygon|GeometryCollection)( Z| M| ZM)?$"
+      },
+      "uniqueItems": true
+    },
+    "bbox": {
+      "description": "[xmin, ymin, xmax, ymax] in EPSG:3005 (BC Albers), not longitude/latitude. Absent when the table has no geometries.",
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "hash": {
+      "description": "A sha256 hash, as \"sha256:\" and 64 hex digits.",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "fileFields": {
+      "description": "Fields describing a Parquet file in the mirror, from its footer (bcdata metadata) and the object store.",
+      "type": "object",
+      "properties": {
+        "path": {"description": "The file, relative to the manifest.", "type": "string"},
+        "size": {"description": "Size in bytes.", "type": "integer", "minimum": 0},
+        "etag": {
+          "description": "The object's ETag as the store reports it, quoted as in an HTTP ETag header. Compare it with a HEAD request's to tell whether a copy is current. Not necessarily an MD5 of the file (multipart uploads have another form).",
+          "$ref": "#/$defs/nullableString"
+        },
+        "feature_count": {"description": "Number of records.", "type": "integer", "minimum": 0},
+        "schema_hash": {
+          "description": "Hash of the column names and types.",
+          "oneOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]
+        },
+        "content_hash": {
+          "description": "Hash of the schema and every value of every row: unchanged content, unchanged hash.",
+          "$ref": "#/$defs/hash"
+        },
+        "downloaded": {
+          "description": "When the file's data was downloaded from its source.",
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "geometry_types": {"$ref": "#/$defs/geometryTypes"},
+        "bbox": {"$ref": "#/$defs/bbox"}
+      }
+    },
+    "partition": {
+      "description": "One partition of a partitioned table: a mirror file.",
+      "type": "object",
+      "allOf": [{"$ref": "#/$defs/fileFields"}],
+      "required": ["path", "size", "etag", "feature_count", "schema_hash", "content_hash", "downloaded"],
+      "unevaluatedProperties": false
+    },
+    "license": {
+      "type": "object",
+      "properties": {
+        "title": {"$ref": "#/$defs/nullableString"},
+        "url": {"$ref": "#/$defs/nullableString"}
+      },
+      "additionalProperties": false
+    },
+    "replication": {
+      "description": "The replication script's state for the table (the other fields describe the table and its files).",
+      "type": "object",
+      "required": ["replicated"],
+      "dependentRequired": {"status": ["checked"], "checked": ["status"]},
+      "additionalProperties": false,
+      "properties": {
+        "replicated": {
+          "description": "False if the table has been removed from the configuration: its files are kept, but no longer updated.",
+          "type": "boolean"
+        },
+        "status": {
+          "description": "Result of the last successful check (as the change log's kind, or unchanged).",
+          "enum": ["unchanged", "initial", "metadata", "changed"]
+        },
+        "checked": {
+          "description": "Time of the last successful check. Checks are scheduled from it.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "changed": {
+          "description": "Time of the last change (the change log's last row).",
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_failure": {
+          "description": "The last check's failure; absent if it succeeded.",
+          "type": "object",
+          "required": ["time", "error"],
+          "additionalProperties": false,
+          "properties": {
+            "time": {"type": "string", "format": "date-time"},
+            "error": {"type": "string"}
+          }
+        },
+        "source_checked": {
+          "description": "File sources: the source's ETag and the table's options at the last check that read the source. The source isn't downloaded again while both are unchanged.",
+          "type": "object",
+          "required": ["source_etag", "options"],
+          "additionalProperties": false,
+          "properties": {
+            "source_etag": {"$ref": "#/$defs/nullableString"},
+            "options": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "source_table": {"$ref": "#/$defs/nullableString"},
+                "partition_tables": {"$ref": "#/$defs/nullableString"},
+                "primary_key": {"$ref": "#/$defs/nullableString"},
+                "columns": {"type": ["array", "null"], "items": {"type": "string"}},
+                "column_types": {
+                  "type": ["object", "null"],
+                  "additionalProperties": {"type": "string"}
+                },
+                "catalogue": {"$ref": "#/$defs/nullableString"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "table": {
+      "description": "A table. A table whose checks have all failed has only replication. A partitioned table (with partitions) is a folder of files: path is the folder (ending /), it has no etag, size and feature_count are its partitions' totals, geometry_types and bbox their union, downloaded the latest of theirs, and content_hash the hash of their names and content_hashes.",
+      "type": "object",
+      "allOf": [{"$ref": "#/$defs/fileFields"}],
+      "required": ["replication"],
+      "dependentRequired": {
+        "path": [
+          "title",
+          "catalogue_url",
+          "license",
+          "publisher",
+          "source_url",
+          "size",
+          "changes",
+          "feature_count",
+          "primary_key",
+          "schema_hash",
+          "content_hash",
+          "downloaded"
+        ]
+      },
+      "properties": {
+        "title": {
+          "description": "From the BC Data Catalogue record (the mirror file's footer, or a file source's catalogue option); null without one.",
+          "$ref": "#/$defs/nullableString"
+        },
+        "catalogue_url": {"description": "The catalogue record's URL.", "$ref": "#/$defs/nullableString"},
+        "license": {
+          "description": "The catalogue record's license.",
+          "oneOf": [{"$ref": "#/$defs/license"}, {"type": "null"}]
+        },
+        "publisher": {"description": "The catalogue record's publisher.", "$ref": "#/$defs/nullableString"},
+        "source_url": {
+          "description": "Where the table is read from: the WFS, or a file source's zip file.",
+          "$ref": "#/$defs/nullableString"
+        },
+        "changes": {
+          "description": "The table's readable change log (changes.json), relative to the manifest.",
+          "type": "string"
+        },
+        "primary_key": {"description": "The table's primary key column, if it has one.", "$ref": "#/$defs/nullableString"},
+        "replication": {"$ref": "#/$defs/replication"},
+        "partitions": {
+          "description": "Partitioned tables: the partitions, by name (the source table's).",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"$ref": "#/$defs/partition"}
+        }
+      },
+      "if": {"required": ["partitions"]},
+      "then": {
+        "properties": {"path": {"pattern": "/$"}},
+        "not": {"required": ["etag"]}
+      },
+      "else": {
+        "dependentRequired": {"path": ["etag"]}
+      },
+      "unevaluatedProperties": false
+    }
+  }
+}

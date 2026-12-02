@@ -5,7 +5,6 @@ Each test writes a small geodatabase with pyogrio (GDAL's OpenFileGDB driver) an
 zips it, as FWA_BC.zip and transport_line.gdb.zip are distributed.
 """
 
-import importlib.util
 import io
 import json
 import os
@@ -25,12 +24,7 @@ import shapely
 from shapely.geometry import Point
 
 import filesource
-
-_spec = importlib.util.spec_from_file_location(
-    "replicate", Path(__file__).resolve().parent.parent / "replicate.py"
-)
-replicate = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(replicate)
+import replicate
 
 NOW = datetime(2026, 12, 2, 9, 17, tzinfo=UTC)
 LAKES = "whse_basemapping.fwa_lakes_poly"

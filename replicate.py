@@ -87,6 +87,9 @@ DEST_ENV = "BCDATA_REPLICATION_DEST"
 PARQUET_COMPRESSION = {"compression": "zstd", "compression_level": ZSTD_LEVEL}
 
 MANIFEST = "manifest.json"
+# the manifest's JSON Schema, published beside it
+MANIFEST_SCHEMA = "manifest.schema.json"
+MANIFEST_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / MANIFEST_SCHEMA
 MANIFEST_VERSION = 1
 
 # Content-Type of uploaded files, by extension (object stores default to
@@ -1667,34 +1670,33 @@ def partitioned_state(partitions):
 
 
 def describe_partitioned(table, partitions, primary_key):
-    """Manifest fields of a partitioned table, from its partitions' fields"""
+    """Manifest fields of a partitioned table, from its partitions' fields. As for a
+    mirror file, geometry_types and bbox are absent for a table without a geometry,
+    and bbox when it has no geometries"""
     state = partitioned_state(partitions)
-    types, boxes = set(), []
-    for p in partitions.values():
-        types.update(p.get("geometry_types") or [])
-        if p.get("bbox"):
-            boxes.append(p["bbox"])
-    bbox = None
-    if boxes:
-        bbox = [
-            min(b[0] for b in boxes),
-            min(b[1] for b in boxes),
-            max(b[2] for b in boxes),
-            max(b[3] for b in boxes),
-        ]
-    return {
+    fields = {
         "path": "/".join(partition_parts(table)) + "/",
         "size": sum(p["size"] for p in partitions.values()),
         "changes": "/".join(change_summary_parts(table)),
         "feature_count": state["feature_count"],
-        "geometry_types": sorted(types) if types else None,
-        "bbox": bbox,
         "primary_key": primary_key,
         "schema_hash": state["schema_hash"],
         "content_hash": state["content_hash"],
         "downloaded": state["downloaded"],
         "partitions": partitions,
     }
+    spatial = [p for p in partitions.values() if "geometry_types" in p]
+    if spatial:
+        fields["geometry_types"] = sorted({t for p in spatial for t in p["geometry_types"]})
+        boxes = [p["bbox"] for p in spatial if p.get("bbox")]
+        if boxes:
+            fields["bbox"] = [
+                min(b[0] for b in boxes),
+                min(b[1] for b in boxes),
+                max(b[2] for b in boxes),
+                max(b[3] for b in boxes),
+            ]
+    return fields
 
 
 def unpublished_partitions(change, mirror):
@@ -1826,11 +1828,15 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         previous_meta = partitioned_state(mirror)
         if mirror:
             result.update(describe_partitioned(table, mirror, fields.get("primary_key")))
+        result["source_url"] = fields["source"]
         # the catalogue record describes the table in the manifest only (not in the
-        # partitions' footers). A failed lookup keeps the manifest's
+        # partitions' footers). A failed lookup keeps the manifest's fields
         definition = getattr(download, "table_definition", lambda t: None)(table)
         if definition and definition.get("catalogue"):
             result.update(catalogue_fields(definition["catalogue"]))
+        else:
+            previous = read_manifest(dest)["tables"].get(table, {}) if "catalogue" in fields else {}
+            result.update({k: previous.get(k) for k in catalogue_fields(None)})
 
         log_footer = dest.read_footer(*change_log_parts(table))
         change = last_change(log_footer[0]) if log_footer else None
@@ -2009,6 +2015,7 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     if unknown:
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
+    dest.put(MANIFEST_SCHEMA_PATH.read_bytes(), MANIFEST_SCHEMA)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated

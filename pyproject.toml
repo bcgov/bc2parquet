@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["jsonschema", "pytest"]
 
 [tool.uv]
 # a script and its config, not an installable package

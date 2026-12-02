@@ -309,6 +309,7 @@ the other's change log row. The workflow uses a concurrency group for this.
 A folder per table, plus a manifest:
 
     <dest>/manifest.json                            index of the tables, and their last check
+    <dest>/manifest.schema.json                     the manifest's JSON Schema
     <dest>/<table>/<table>.parquet                  latest copy of the table
     <dest>/<table>/changes.parquet                  change log, one row per change
     <dest>/<table>/changes.json                     the change log without the key lists
@@ -459,43 +460,23 @@ table and its files, with the script's replication state grouped under `replicat
 }
 ```
 
-| Field | |
-|---|---|
-| `manifest_version` | format version of this file (currently 1). The script refuses to update a manifest of another version |
-| `updated` | when the manifest was last written |
+The format is defined by its JSON Schema,
+[`schemas/manifest.schema.json`](schemas/manifest.schema.json), which describes every
+field. Each run publishes it beside the manifest, as `<dest>/manifest.schema.json`, and
+the tests check every manifest the script writes against it. In short:
 
-Each table's entry:
-
-| Field | |
-|---|---|
-| `title`, `catalogue_url`, `license`, `publisher` | from the BC Data Catalogue record (`catalogue` in the mirror file's footer, or for a partitioned table the `catalogue` option's record); null if there is none |
-| `source_url` | where the table is read from: the WFS, or a file source's zip file |
-| `path` | the mirror file, relative to the manifest |
-| `size` | the mirror file's size in bytes |
-| `etag` | the mirror file's ETag as the store reports it, quoted as in an HTTP `ETag` header. Compare it with a HEAD request's to tell whether a copy is current without downloading the file. It is not necessarily an MD5 of the file: S3-compatible stores give multipart uploads (files over 5 MB) a different form of ETag |
-| `changes` | the readable change log (`changes.json`), relative to the manifest |
-| `feature_count` | from the mirror file's `bcdata` footer metadata |
-| `geometry_types`, `bbox` | from the mirror file's GeoParquet `geo` metadata. `bbox` is `[xmin, ymin, xmax, ymax]` in EPSG:3005 (BC Albers), not longitude/latitude, and is absent when the table has no geometries |
-| `primary_key`, `schema_hash`, `content_hash`, `downloaded` | from the mirror file's `bcdata` footer metadata |
-| `replication` | the replication state (below) |
-| `partitions` | partitioned tables: `{partition: {path, size, etag, feature_count, schema_hash, content_hash, downloaded, geometry_types, bbox}}`, each as for a table's mirror file |
-
-`replication`:
-
-| Field | |
-|---|---|
-| `replicated` | false if the table has been removed from `replication.toml` (its files are kept, but no longer updated) |
-| `status` | result of the last successful check: `unchanged`, `initial`, `metadata` or `changed` |
-| `checked` | time of the last successful check |
-| `changed` | time of the last change (the last change log row) |
-| `last_failure` | `{"time": …, "error": …}` if the last check failed; absent otherwise |
-| `source_checked` | file sources: `{source_etag, options}` at the last check that read the source |
-
-A partitioned table's own `path` is its folder of partitions (ending `/`), `size` their
-total, no `etag` (each partition has its own), `feature_count` their total, `bbox` and `geometry_types` their union,
-`downloaded` the latest of theirs, and `content_hash` the table's (see
-[Partitioned tables](#partitioned-tables)). Each check lists the folder and reads every
-partition's footer.
+- `title`, `catalogue_url`, `license`, `publisher`: from the table's BC Data Catalogue
+  record (null without one)
+- `source_url`: the WFS, or a file source's zip file
+- `path`, `size`, `etag`, `feature_count`, `geometry_types`, `bbox`, `primary_key`,
+  `schema_hash`, `content_hash`, `downloaded`: the mirror file, from its footer and the
+  object store. `bbox` is in EPSG:3005 (BC Albers), not longitude/latitude
+- `changes`: the table's `changes.json`
+- `replication`: the script's state: `replicated`, `status`, `checked`, `changed`,
+  `last_failure`, and for file sources `source_checked`
+- `partitions`: a partitioned table's files. The table's own `path` is their folder
+  (ending `/`), it has no `etag`, and its other file fields are their totals or union
+  (see [Partitioned tables](#partitioned-tables))
 
 Every field outside `replication` describes the mirror file, and changes only when the
 file is replaced. Each check reads them from the
