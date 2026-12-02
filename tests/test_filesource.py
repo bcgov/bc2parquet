@@ -1,0 +1,404 @@
+"""Tests for file sources: tables read from a file geodatabase in a zip file
+(filesource.py), replicated by replicate.py like WFS tables.
+
+Each test writes a small geodatabase with pyogrio (GDAL's OpenFileGDB driver) and
+zips it, as FWA_BC.zip and transport_line.gdb.zip are distributed.
+"""
+
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import zipfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import geopandas as gpd
+import obstore
+import pandas as pd
+import pyarrow.parquet as pq
+import pyogrio
+import pytest
+import shapely
+from shapely.geometry import Point
+
+import filesource
+
+_spec = importlib.util.spec_from_file_location(
+    "replicate", Path(__file__).resolve().parent.parent / "replicate.py"
+)
+replicate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(replicate)
+
+NOW = datetime(2026, 12, 2, 9, 17, tzinfo=UTC)
+LAKES = "whse_basemapping.fwa_lakes_poly"
+CODES = "whse_basemapping.fwa_edge_type_codes"
+
+
+def lakes(ids, names):
+    # ids as doubles, as FWA stores them; GEOMETRY_Length-like extra columns too
+    return gpd.GeoDataFrame(
+        {
+            "WATERBODY_POLY_ID": [float(i) for i in ids],
+            "GNIS_NAME_1": names,
+            "AREA_HA": [1.5 * i for i in ids],
+        },
+        geometry=[Point(1000000 + i, 1000000).buffer(10) for i in ids],
+        crs="EPSG:3005",
+    )
+
+
+def codes(rows):
+    return pd.DataFrame(
+        {"EDGE_TYPE": [r[0] for r in rows], "EDGE_DESCRIPTION": [r[1] for r in rows]}
+    )
+
+
+def write_source(folder, tables, password=None, mtime=None):
+    """Write tables ({name: DataFrame}) to folder/TEST.gdb, zipped to folder/TEST.zip"""
+    folder = Path(folder)
+    gdb = folder / "build" / "TEST.gdb"
+    shutil.rmtree(folder / "build", ignore_errors=True)
+    gdb.parent.mkdir(parents=True)
+    for name, df in tables.items():
+        pyogrio.write_dataframe(df, gdb, layer=name, driver="OpenFileGDB")
+    zip_path = folder / "TEST.zip"
+    zip_path.unlink(missing_ok=True)
+    if password:
+        subprocess.run(
+            ["zip", "-q", "-r", "-P", password, str(zip_path), "TEST.gdb"],
+            cwd=gdb.parent,
+            check=True,
+        )
+    else:
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            for f in sorted(gdb.rglob("*")):
+                zf.write(f, f.relative_to(gdb.parent).as_posix())
+    if mtime is not None:
+        os.utime(zip_path, (mtime, mtime))
+    return str(zip_path)
+
+
+@pytest.fixture
+def dest(tmp_path):
+    return replicate.Destination("memory://mirror", store=obstore.store.MemoryStore())
+
+
+def config_for(source, **extra):
+    return {
+        LAKES: {
+            "schedule": "monthly",
+            "source": source,
+            "primary_key": "waterbody_poly_id",
+            **extra,
+        },
+        CODES: {
+            "schedule": "monthly",
+            "source": source,
+            "primary_key": "edge_type",
+            "keep_change_records": True,
+        },
+    }
+
+
+def run(dest, config, now=NOW, **kwargs):
+    return replicate.run(dest, config, table_metadata={}, now=now, **kwargs)
+
+
+def mirror_file(dest, table):
+    return dest.read_bytes(table, f"{table}.parquet")
+
+
+def footer(dest, table):
+    return json.loads(
+        pq.read_metadata(io.BytesIO(mirror_file(dest, table))).metadata[b"bc2parquet"]
+    )
+
+
+def changes(dest, table):
+    return pq.read_table(io.BytesIO(dest.read_bytes(table, "changes.parquet"))).to_pylist()
+
+
+def test_initial_load(tmp_path, dest):
+    source = write_source(
+        tmp_path,
+        {
+            "FWA_LAKES_POLY": lakes([1, 2, 3], ["a", "b", None]),
+            "FWA_EDGE_TYPE_CODES": codes([(1000, "single line"), (1100, "bank")]),
+        },
+    )
+    assert run(dest, config_for(source)) == {}
+
+    data = mirror_file(dest, LAKES)
+    meta = pq.read_metadata(io.BytesIO(data))
+    schema = pq.read_schema(io.BytesIO(data))
+    # lowercase columns, the geometry last and named geometry
+    assert schema.names[:3] == ["waterbody_poly_id", "gnis_name_1", "area_ha"]
+    assert schema.names[-1] == "geometry"
+    # whole doubles inferred as integers, as bcdata infers WFS columns
+    assert str(schema.field("waterbody_poly_id").type) == "int64"
+    assert str(schema.field("area_ha").type) == "double"
+    assert json.loads(meta.metadata[b"gdal:schema"]) == {"fid": "waterbody_poly_id"}
+    geo = json.loads(meta.metadata[b"geo"])
+    # file geodatabases store polygons as multipolygons
+    assert geo["columns"]["geometry"]["geometry_types"] == ["MultiPolygon"]
+    f = footer(dest, LAKES)
+    assert f["source"] == LAKES
+    assert f["source_table"] == "FWA_LAKES_POLY"
+    assert f["source_url"] == source
+    assert f["feature_count"] == 3
+    assert f["primary_key"] == "waterbody_poly_id"
+    assert f["integer_columns_inferred"] == ["waterbody_poly_id"]
+    assert f["content_hash"].startswith("sha256:")
+    df = gpd.read_parquet(io.BytesIO(data))
+    assert df.crs.to_epsg() == 3005
+    assert sorted(df["waterbody_poly_id"]) == [1, 2, 3]
+
+    # a table without geometry: plain parquet
+    codes_meta = pq.read_metadata(io.BytesIO(mirror_file(dest, CODES)))
+    assert b"geo" not in codes_meta.metadata
+    assert pq.read_table(io.BytesIO(mirror_file(dest, CODES))).to_pylist() == [
+        {"edge_type": 1000, "edge_description": "single line"},
+        {"edge_type": 1100, "edge_description": "bank"},
+    ]
+
+    manifest = dest.read_json("manifest.json")["tables"]
+    assert manifest[LAKES]["source_url"] == source
+    assert manifest[LAKES]["primary_key"] == "waterbody_poly_id"
+    assert manifest[LAKES]["status"] == "initial"
+    assert "bbox" not in manifest[CODES]
+
+
+def test_content_hash_independent_of_download(tmp_path):
+    tables = {"FWA_LAKES_POLY": lakes([1, 2], ["a", "b"])}
+    a = write_source(tmp_path / "a", tables)
+    b = write_source(tmp_path / "b", tables)
+    hashes = []
+    for i, source in enumerate((a, b)):
+        sources = filesource.Sources(str(tmp_path))
+        path, _ = sources.open(source)
+        out = tmp_path / f"{i}.parquet"
+        filesource.to_parquet(path, "fwa_lakes_poly", out, name=LAKES, provenance={})
+        hashes.append(json.loads(pq.read_metadata(out).metadata[b"bc2parquet"])["content_hash"])
+        sources.close()
+    assert hashes[0] == hashes[1]
+
+
+def test_unchanged_source_not_downloaded(tmp_path, dest, monkeypatch):
+    source = write_source(
+        tmp_path,
+        {"FWA_LAKES_POLY": lakes([1], ["a"]), "FWA_EDGE_TYPE_CODES": codes([(1, "x")])},
+        mtime=1_700_000_000,
+    )
+    config = config_for(source)
+    run(dest, config)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("downloaded")
+
+    monkeypatch.setattr(filesource.Sources, "open", fail)
+    later = NOW + timedelta(days=30)
+    assert run(dest, config, now=later) == {}
+    entry = dest.read_json("manifest.json")["tables"][LAKES]
+    assert (entry["status"], entry["checked"]) == ("unchanged", later.isoformat())
+    # the options it was written with changed: downloaded again
+    config[LAKES]["columns"] = ["waterbody_poly_id", "gnis_name_1"]
+    assert "downloaded" in run(dest, config, now=later + timedelta(days=30))[LAKES]
+
+
+def test_changed_source(tmp_path, dest):
+    source = write_source(
+        tmp_path,
+        {
+            "FWA_LAKES_POLY": lakes([1, 2, 3], ["a", "b", "c"]),
+            "FWA_EDGE_TYPE_CODES": codes([(1, "x"), (2, "y")]),
+        },
+        mtime=1_700_000_000,
+    )
+    config = config_for(source)
+    run(dest, config)
+    write_source(
+        tmp_path,
+        {
+            "FWA_LAKES_POLY": lakes([1, 2, 4], ["a", "B", "d"]),
+            "FWA_EDGE_TYPE_CODES": codes([(1, "x"), (2, "Y")]),
+        },
+        mtime=1_800_000_000,
+    )
+    later = NOW + timedelta(days=30)
+    assert run(dest, config, now=later) == {}
+    row = changes(dest, LAKES)[-1]
+    assert row["kind"] == "changed"
+    assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == ([4], [3], [2])
+    row = changes(dest, CODES)[-1]
+    assert row["updated_keys"] == [2]
+    # change records of a table without geometry: plain parquet
+    records = dest.read_bytes(CODES, *row["records_file"].split("/"))
+    assert b"geo" not in (pq.read_metadata(io.BytesIO(records)).metadata or {})
+    rows = pq.read_table(io.BytesIO(records)).to_pylist()
+    assert [(r["_change_type"], r["edge_description"]) for r in rows] == [
+        ("update_preimage", "y"),
+        ("update_postimage", "Y"),
+    ]
+
+
+def test_columns_selected(tmp_path, dest):
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])})
+    config = {LAKES: config_for(source, columns=["waterbody_poly_id", "area_ha"])[LAKES]}
+    assert run(dest, config) == {}
+    schema = pq.read_schema(io.BytesIO(mirror_file(dest, LAKES)))
+    assert schema.names == ["waterbody_poly_id", "area_ha", "geometry"]
+    assert footer(dest, LAKES)["columns_selected"] == ["waterbody_poly_id", "area_ha"]
+
+
+def test_source_table_name(tmp_path, dest):
+    source = write_source(tmp_path, {"TRANSPORT_LINE": lakes([1], ["a"])})
+    config = {
+        "transport_line": {
+            "schedule": "weekly",
+            "source": source,
+            "primary_key": "waterbody_poly_id",
+        },
+        "roads": {
+            "schedule": "weekly",
+            "source": source,
+            "source_table": "transport_line",
+            "primary_key": "waterbody_poly_id",
+        },
+    }
+    assert run(dest, config) == {}
+    assert footer(dest, "transport_line")["source_table"] == "TRANSPORT_LINE"
+    assert footer(dest, "roads")["source_table"] == "TRANSPORT_LINE"
+
+
+def test_duplicate_primary_key(tmp_path, dest):
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1, 1], ["a", "b"])})
+    failures = run(dest, {LAKES: config_for(source)[LAKES]})
+    assert "duplicated values in waterbody_poly_id" in failures[LAKES]
+
+
+def test_geometry_type_names():
+    # measures (eg FWA_ROUTES_SP's) are named as GeoParquet names them. pyogrio
+    # can't write measured geometries, so this isn't tested through a geodatabase
+    geoms = shapely.from_wkt(
+        [
+            "MULTILINESTRING ZM ((1000000 1000000 5 0, 1000100 1000000 6 100))",
+            "POINT M (1000000 1000000 3)",
+            "POINT (1000000 1000000)",
+            None,
+        ]
+    )
+    types, bbox = filesource._geometry_summary(geoms, ~shapely.is_missing(geoms))
+    assert types == {"MultiLineString ZM", "Point M", "Point"}
+    assert list(bbox) == [1000000, 1000000, 1000100, 1000000]
+
+
+@pytest.mark.skipif(shutil.which("zip") is None, reason="needs the zip command")
+def test_password(tmp_path, dest, monkeypatch):
+    source = write_source(tmp_path, {"TRANSPORT_LINE": lakes([1], ["a"])}, password="secret")
+    config = {
+        "transport_line": {
+            "schedule": "weekly",
+            "source": source,
+            "source_password": "TEST_ZIP_PASSWORD",
+            "primary_key": "waterbody_poly_id",
+        },
+    }
+    monkeypatch.delenv("TEST_ZIP_PASSWORD", raising=False)
+    assert "set $TEST_ZIP_PASSWORD" in run(dest, config)["transport_line"]
+    monkeypatch.setenv("TEST_ZIP_PASSWORD", "wrong")
+    assert "wrong password" in run(dest, config)["transport_line"]
+    monkeypatch.setenv("TEST_ZIP_PASSWORD", "secret")
+    assert run(dest, config) == {}
+    assert footer(dest, "transport_line")["feature_count"] == 1
+    assert filesource.is_encrypted(source)
+
+
+def test_sources_downloaded_once(tmp_path, dest, monkeypatch):
+    a = write_source(
+        tmp_path / "a",
+        {"FWA_LAKES_POLY": lakes([1], ["a"]), "FWA_EDGE_TYPE_CODES": codes([(1, "x")])},
+    )
+    b = write_source(tmp_path / "b", {"TRANSPORT_LINE": lakes([1], ["a"])})
+    config = {
+        **config_for(a),
+        "transport_line": {"schedule": "weekly", "source": b, "primary_key": "waterbody_poly_id"},
+    }
+    opened = []
+    real = filesource.source_info
+
+    def counting(source):
+        opened.append(source)
+        return real(source)
+
+    monkeypatch.setattr(filesource, "source_info", counting)
+    assert run(dest, config) == {}
+    assert opened == [a, b]
+
+
+# ---- configuration ----
+
+
+@pytest.mark.parametrize(
+    "fields, message",
+    [
+        ({"primary_key": "id"}, "apply only to file sources"),
+        ({"source": "relative.zip", "primary_key": "id"}, "source must be a URL"),
+        ({"source": "/data/x.zip"}, "no primary_key here"),
+        ({"source": "/data/x.zip", "primary_key": "ID"}, "primary_key must be lowercase"),
+        (
+            {"source": "/data/x.zip", "primary_key": "id", "hash_columns": ["a"]},
+            "remove hash_columns",
+        ),
+        (
+            {"source": "/data/x.zip", "primary_key": "id", "columns": ["name"]},
+            "columns must include ['id']",
+        ),
+        (
+            {"source": "/data/x.zip", "primary_key": "id", "columns": ["id", "geometry"]},
+            "not the geometry",
+        ),
+    ],
+)
+def test_source_config_errors(fields, message):
+    text = '["test.t"]\nschedule = "weekly"\n' + "".join(
+        f"{k} = {json.dumps(v)}\n" for k, v in fields.items()
+    )
+    with pytest.raises(replicate.ConfigError, match=message.replace("[", r"\[")):
+        replicate.load_config(text, table_metadata={})
+
+
+def test_shared_source_schedule():
+    text = (
+        '["a"]\nschedule = "weekly"\nsource = "/x.zip"\nprimary_key = "id"\n'
+        '["b"]\nschedule = "monthly"\nsource = "/x.zip"\nprimary_key = "id"\n'
+    )
+    with pytest.raises(replicate.ConfigError, match="must share a schedule"):
+        replicate.load_config(text, table_metadata={})
+
+
+def test_find_source_problems(tmp_path):
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])})
+    config = {
+        LAKES: {
+            "schedule": "monthly",
+            "source": source,
+            "primary_key": "waterbody_poly_id",
+            "hash_columns": None,
+            "ignore_columns": ["nope"],
+        },
+        "x.missing": {"schedule": "monthly", "source": source, "primary_key": "id"},
+        "y.gone": {
+            "schedule": "monthly",
+            "source": str(tmp_path / "gone.zip"),
+            "primary_key": "id",
+        },
+    }
+    config[LAKES].pop("hash_columns")
+    problems = replicate.find_source_problems(config)
+    assert (LAKES, f"column `nope` not found in {source}") in problems
+    assert any(t == "x.missing" and "table not found" in p for t, p in problems)
+    assert any(t == "y.gone" and "can't be read" in p for t, p in problems)
+    assert len(problems) == 3

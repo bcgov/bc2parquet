@@ -12,6 +12,8 @@ name: Replicate tables
 # - variable AWS_ENDPOINT_URL: the S3 endpoint (leave unset for AWS)
 # - secrets AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY: credentials with write
 #   access to the destination
+# - secret DRAPWD: the password of the Digital Road Atlas zip (the source_password
+#   of the transport_line tables in replication.toml)
 #
 # Manual runs can check named tables, and check tables that aren't due (force).
 #
@@ -57,6 +59,7 @@ jobs:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_ENDPOINT_URL: ${{ vars.AWS_ENDPOINT_URL }}
+      DRAPWD: ${{ secrets.DRAPWD }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -113,6 +116,7 @@ jobs:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_ENDPOINT_URL: ${{ vars.AWS_ENDPOINT_URL }}
+      DRAPWD: ${{ secrets.DRAPWD }}
     steps:
       # give a block on DataBC's side time to clear
       - name: Wait
