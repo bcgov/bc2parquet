@@ -170,23 +170,26 @@ table is still checked and logged as one table:
   changes when any partition changes, or a partition is added or removed.
 - A change adds one change log row for the whole table. Only the partitions whose content
   changed are diffed and uploaded; the others aren't replaced. A partition added (or
-  removed) is diffed as if it had been empty (or as if it becomes empty). A record deleted
-  from one partition and inserted into another (by key) is counted as updated.
+  removed) is diffed as if it had been empty (or as if it becomes empty), so a record
+  that moves to another partition is logged as deleted from one and inserted into the
+  other.
 - Keys must be unique across the table, not just within each partition.
 - Every partition must have the same columns and types: give types in `column_types`
   where the source's differ.
 - A source matching no tables fails the table, rather than remove every partition.
 
-The partitions are uploaded after the change log, one by one, so a run can fail with only
-some of them uploaded. The change log's footer (`last_change`) lists the partitions its
-last row changed. The next check uploads the rest if the source is still as logged.
-Otherwise it drops the row and compares again: the changes to the partitions that were
-uploaded are then missing from the log, and the run warns which partitions those are.
+A partitioned table's source is downloaded on every check (unlike other file sources,
+see [File sources](#file-sources)): unchanged partitions aren't replaced, so their footers
+don't record the source's current ETag.
 
-Unchanged partitions keep the source ETag they were written with, so the source and
-options a partitioned table was last checked against are recorded in its manifest entry
-(`source_checked`) instead. The source isn't downloaded while those, and the partitions in
-the mirror, are unchanged.
+The partitions are uploaded after the change log, one by one, so while a change is being
+uploaded, or after a run that failed part way through, the mirror has some partitions
+from the new version and some from the previous one. The change log's footer
+(`last_change`) lists the partitions its last row changed, and the table's next check (on
+the next run: a failed table is still due) uploads those the mirror is missing. If the
+source has changed again by then, the table fails with a `PartialUploadError` until
+someone deletes the change log's last row (and its records file) and the partitions it
+changed.
 
 ### Validating
 
@@ -460,14 +463,13 @@ Each table's entry:
 | `checked` | time of the last successful check |
 | `changed` | time of the last change (the last change log row) |
 | `last_failure` | `{"time": …, "error": …}` if the last check failed; absent otherwise |
-| `source_checked` | partitioned tables: the source (`source_url`, `source_etag`), the table's options and the table's `content_hash` at the last check that read the source |
 | `partitions` | partitioned tables: `{partition: {path, size, etag, feature_count, schema_hash, content_hash, downloaded, geometry_types, bbox}}`, each as for a table's mirror file |
 
 A partitioned table's own `path` is its folder of partitions (ending `/`), `size` their
 total, `etag` null, `feature_count` their total, `bbox` and `geometry_types` their union,
 `downloaded` the latest of theirs, and `content_hash` the table's (see
-[Partitioned tables](#partitioned-tables)). Each check lists the folder, and reads the
-footer of each partition whose size or ETag isn't the manifest's.
+[Partitioned tables](#partitioned-tables)). Each check lists the folder and reads every
+partition's footer.
 
 Every field except `replicated`, `status`, `checked`, `changed` and `last_failure` describes
 the mirror file, and changes only when the file is replaced. Each check reads them from the

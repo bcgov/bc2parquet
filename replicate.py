@@ -116,10 +116,7 @@ MANIFEST_FIELDS = (
     "checked",
     "changed",
     "last_failure",
-    # partitioned tables: what the partitions were last checked against, and the
-    # partitions
-    "source_checked",
-    "partitions",
+    "partitions",  # partitioned tables
 )
 
 # --validate: distinct from the exit code of an unhandled exception (1), so CI can
@@ -184,6 +181,10 @@ class DuplicateKeyError(ValueError):
 
 class RekeyError(ValueError):
     """A table's key changed since its last change log row, and rekey is not set"""
+
+
+class PartialUploadError(RuntimeError):
+    pass
 
 
 class CatalogueMissingError(RuntimeError):
@@ -1290,24 +1291,6 @@ class Download:
         path, _ = self.sources.open(fields["source"], fields.get("source_password"))
         return partition_names(fields, filesource.list_tables(path))
 
-    def source_state(self, table):
-        """What a partitioned table's partitions are written from: the source's ETag
-        and the table's options (see replicate_partitioned)"""
-        fields = self.config[table]
-        source = fields["source"]
-        current = self.sources.current
-        if current and current[0] == source:
-            info = current[3]  # the downloaded source's
-        else:
-            if source not in self.source_info:
-                self.source_info[source] = filesource.source_info(source)
-            info = self.source_info[source]
-        return {
-            "source_url": source,
-            "source_etag": info.get("etag"),
-            "options": {k: fields.get(k) for k in PARTITION_OPTIONS},
-        }
-
     def is_current(self, table, mirror_meta):
         """Whether a file source's mirror file is current: the source's ETag and the
         table's options are those it was written from"""
@@ -1346,15 +1329,12 @@ def run_order(config, tables):
     return sorted(tables, key=lambda t: (config[t].get("source", ""), t))
 
 
-def replicate_table(
-    dest, table, fields, now, download=None, table_metadata=None, manifest_entry=None
-):
-    """Check one table and update the mirror, returning its new manifest fields.
-    manifest_entry: the table's fields in the manifest (used by partitioned tables)"""
+def replicate_table(dest, table, fields, now, download=None, table_metadata=None):
+    """Check one table and update the mirror, returning its new manifest fields"""
     download = download or bcdata.to_parquet
     keys = key_config(table, fields, table_metadata)
     if "partition_tables" in fields:
-        return replicate_partitioned(dest, table, fields, now, download, keys, manifest_entry)
+        return replicate_partitioned(dest, table, fields, now, download, keys)
     timestamp = now.strftime("%Y%m%dT%H%M%SZ")
     with tempfile.TemporaryDirectory(prefix="bcdata_replicate_") as tmpdir:
         mirror = dest.read_footer(*mirror_parts(table))
@@ -1573,10 +1553,6 @@ def describe_file(table, footer):
 # partitioned tables
 # ---------------------------------------------------------------------------
 
-# the fields a partitioned table's partitions are written with. The manifest
-# records them, with the source's ETag, when the source is checked (source_checked)
-PARTITION_OPTIONS = ("partition_tables", "primary_key", "columns", "column_types")
-
 
 def partition_parts(table, partition=None):
     """Path of a partitioned table's folder of partitions, or of one partition"""
@@ -1609,10 +1585,9 @@ def describe_partition(table, partition, footer, size, etag):
     return fields
 
 
-def mirror_partitions(dest, table, cached):
+def mirror_partitions(dest, table):
     """{partition: manifest fields} of a partitioned table's files in the
-    destination. Footers are read only for files not described in cached (the
-    manifest's partitions) with the same size and ETag"""
+    destination, from their footers"""
     found = {}
     prefix = dest.key(*partition_parts(table)) + "/"
     for meta in dest.list(*partition_parts(table)):
@@ -1620,10 +1595,6 @@ def mirror_partitions(dest, table, cached):
         if "/" in name or not name.endswith(".parquet"):
             continue
         partition = name.removesuffix(".parquet")
-        known = cached.get(partition)
-        if known and (known.get("size"), known.get("etag")) == (meta["size"], meta.get("e_tag")):
-            found[partition] = known
-            continue
         footer, head = dest.read_footer(*partition_parts(table, partition))
         found[partition] = describe_partition(
             table, partition, footer, head["size"], head.get("e_tag")
@@ -1717,28 +1688,6 @@ def _add_summaries(total, summary):
     return total
 
 
-def _moved_records(total, changes, key):
-    """Records deleted from one partition and inserted into another, as updates"""
-    moved = set(total["inserted_keys"]) & set(total["deleted_keys"])
-    if not moved:
-        return total, changes
-    total["inserted_keys"] = [k for k in total["inserted_keys"] if k not in moved]
-    total["deleted_keys"] = [k for k in total["deleted_keys"] if k not in moved]
-    total["updated_keys"] = [*total["updated_keys"], *moved]
-    total["inserted"] -= len(moved)
-    total["deleted"] -= len(moved)
-    total["updated"] += len(moved)
-    if changes is not None:
-        is_moved = changes[key].isin(moved)
-        changes.loc[is_moved & (changes["_change_type"] == "delete"), "_change_type"] = (
-            "update_preimage"
-        )
-        changes.loc[is_moved & (changes["_change_type"] == "insert"), "_change_type"] = (
-            "update_postimage"
-        )
-    return total, changes
-
-
 def diff_partitions(table, dest, mirror, new, keys, tmpdir, now, records):
     """Diff the partitions that differ between the mirror ({partition: manifest
     fields}) and the download ({partition: local path}), returning (summary,
@@ -1775,8 +1724,6 @@ def diff_partitions(table, dest, mirror, new, keys, tmpdir, now, records):
         changes = pandas.concat(frames, ignore_index=True)
         if isinstance(frames[0], geopandas.GeoDataFrame):
             changes = geopandas.GeoDataFrame(changes, geometry=GEOMETRY_COLUMN, crs=frames[0].crs)
-    if not keys.allow_duplicates:
-        total, changes = _moved_records(total, changes, keys.column)
     if changes is not None:
         order = changes["_change_type"].map(CHANGE_TYPE_ORDER)
         changes = (
@@ -1818,9 +1765,9 @@ def check_partition_schemas(table, paths):
         )
 
 
-def replicate_partitioned(dest, table, fields, now, download, keys, entry=None):
+def replicate_partitioned(dest, table, fields, now, download, keys):
     """Check a partitioned table and update the mirror, returning its new manifest
-    fields. entry: the table's manifest fields from the last run.
+    fields.
 
     Each partition is a file, <table>/<table>/<partition>.parquet. The table is
     compared and logged as a whole (one change log row per change), but only the
@@ -1828,15 +1775,14 @@ def replicate_partitioned(dest, table, fields, now, download, keys, entry=None):
     content_hash is the hash of its partitions' content_hashes.
 
     The partitions are uploaded after the change log, so a failed run can leave
-    some of them unpublished. The log's footer lists the partitions the last row
-    changed: the next run uploads those the mirror is missing if the source still
-    has them, and otherwise drops the row (as replicate_table does).
+    some of them unuploaded. The log's footer lists the partitions its last row
+    changed: the next run uploads those the mirror is missing. If the source has
+    changed since, the table fails, to be sorted out by hand.
     """
     timestamp = now.strftime("%Y%m%dT%H%M%SZ")
-    entry = entry or {}
     result = {"checked": now.isoformat(timespec="seconds")}
     with tempfile.TemporaryDirectory(prefix="bcdata_replicate_") as tmpdir:
-        mirror = mirror_partitions(dest, table, entry.get("partitions") or {})
+        mirror = mirror_partitions(dest, table)
         previous_meta = partitioned_state(mirror)
         if mirror:
             result.update(describe_partitioned(table, mirror, fields.get("primary_key")))
@@ -1844,20 +1790,6 @@ def replicate_partitioned(dest, table, fields, now, download, keys, entry=None):
         log_footer = dest.read_footer(*change_log_parts(table))
         change = last_change(log_footer[0]) if log_footer else None
         unpublished = unpublished_partitions(change, mirror)
-
-        # a source unchanged since the last check needn't be downloaded
-        checked = entry.get("source_checked") or {}
-        if (
-            checked.get("source_etag")
-            and previous_meta
-            and not unpublished
-            and checked.get("content_hash") == previous_meta["content_hash"]
-            and {k: v for k, v in checked.items() if k != "content_hash"}
-            == download.source_state(table)
-        ):
-            log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
-            result["status"] = "unchanged"
-            return result
 
         names = download.partitions(table)
         if not names:
@@ -1883,7 +1815,6 @@ def replicate_partitioned(dest, table, fields, now, download, keys, entry=None):
                     f"{table}: {n_duplicates} records repeat the {key_columns} values of "
                     "another record"
                 )
-        state = {**download.source_state(table), "content_hash": new_meta["content_hash"]}
 
         def upload_partitions(changed):
             uploaded = dict(mirror)
@@ -1900,53 +1831,31 @@ def replicate_partitioned(dest, table, fields, now, download, keys, entry=None):
                 }
             return dict(sorted(uploaded.items()))
 
-        change_log, dropped, trimmed = None, None, False
         if unpublished:
-            if new_meta["content_hash"] == change["content_hash"]:
-                # the source is as logged: publish the rest
-                log.warning(
-                    f"{table}: uploading partitions {sorted(unpublished)}, logged as "
-                    "changed by a run that failed before uploading them"
+            if new_meta["content_hash"] != change["content_hash"]:
+                raise PartialUploadError(
+                    f"{table}: a failed run left partitions {sorted(unpublished)} "
+                    "unuploaded, and the source has changed since. The change log's last "
+                    "row doesn't match the mirror: delete that row (and its records "
+                    "file) and the partitions it changed, then check the table again"
                 )
-                result.update(
-                    describe_partitioned(
-                        table, upload_partitions(unpublished), fields.get("primary_key")
-                    )
-                )
-                result.update(
-                    status="changed",
-                    changed=now.isoformat(timespec="seconds"),
-                    source_checked=state,
-                )
-                return result
-            published = sorted(set(change["partitions"]) - set(unpublished))
-            if published:
-                log.warning(
-                    f"{table}: the source changed again since a run failed part way "
-                    f"through uploading partitions. Changes it uploaded in {published} "
-                    "are not in the change log"
-                )
-            change_log, dropped = drop_last_change(dest, table, tmpdir)
-            trimmed = True
-
-        def save_trimmed_log():
-            if not trimmed:
-                return
-            log_local = os.path.join(tmpdir, "change_log.parquet")
-            write_change_log(change_log, log_local)
-            dest.upload(log_local, *change_log_parts(table))
-            dest.write_json(
-                change_summary(table, change_log), *change_summary_parts(table), sort_keys=False
+            # the source is as logged: upload the rest
+            log.warning(
+                f"{table}: uploading partitions {sorted(unpublished)}, logged as "
+                "changed by a run that failed before uploading them"
             )
-            delete_records_file(dest, table, dropped)
+            partitions = upload_partitions(unpublished)
+            result.update(describe_partitioned(table, partitions, fields.get("primary_key")))
+            result.update(status="changed", changed=now.isoformat(timespec="seconds"))
+            return result
 
         if previous_meta and previous_meta["content_hash"] == new_meta["content_hash"]:
             log.info(f"{table}: unchanged ({new_meta['feature_count']} features)")
-            save_trimmed_log()
-            result.update(status="unchanged", source_checked=state)
+            result["status"] = "unchanged"
             return result
 
-        if log_footer and not trimmed:
+        change_log = None
+        if log_footer:
             change_log = read_change_log(
                 dest, table, os.path.join(tmpdir, "change_log_previous.parquet")
             )
@@ -2009,12 +1918,9 @@ def replicate_partitioned(dest, table, fields, now, download, keys, entry=None):
         dest.write_json(
             change_summary(table, log_table), *change_summary_parts(table), sort_keys=False
         )
-        delete_records_file(dest, table, dropped)
         partitions = upload_partitions(changed)
         result.update(describe_partitioned(table, partitions, fields.get("primary_key")))
-        result.update(
-            status=row["kind"], changed=now.isoformat(timespec="seconds"), source_checked=state
-        )
+        result.update(status=row["kind"], changed=now.isoformat(timespec="seconds"))
         return result
 
 
@@ -2091,9 +1997,7 @@ def _run_tables(dest, config, due, manifest, now, download, table_metadata):
         entry = {**entries.get(table, {}), "replicated": True}
         try:
             entry.update(
-                _replicate_with_retry(
-                    dest, table, config[table], now, download, table_metadata, entries.get(table)
-                )
+                _replicate_with_retry(dest, table, config[table], now, download, table_metadata)
             )
             entry.pop("last_failure", None)
         except Exception as e:
@@ -2110,14 +2014,14 @@ def _run_tables(dest, config, due, manifest, now, download, table_metadata):
     return failures
 
 
-def _replicate_with_retry(dest, table, fields, now, download, table_metadata, entry=None):
+def _replicate_with_retry(dest, table, fields, now, download, table_metadata):
     """replicate_table, retried once if the download fails its consistency check"""
     try:
-        return replicate_table(dest, table, fields, now, download, table_metadata, entry)
+        return replicate_table(dest, table, fields, now, download, table_metadata)
     except DownloadCheckError as e:
         # the source was probably edited during the download
         log.warning(f"{table}: {e} - retrying")
-        return replicate_table(dest, table, fields, now, download, table_metadata, entry)
+        return replicate_table(dest, table, fields, now, download, table_metadata)
 
 
 def write_report(failures, path):

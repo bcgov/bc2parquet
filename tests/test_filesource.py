@@ -504,36 +504,17 @@ def test_partitioned_initial_load(tmp_path, dest):
     assert (row["kind"], row["current_feature_count"]) == ("initial", 3)
 
 
-def test_partitioned_unchanged(tmp_path, dest, monkeypatch):
-    source = write_source(
-        tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([2], ["b"])}, mtime=1_700_000_000
-    )
+def test_partitioned_unchanged(tmp_path, dest):
+    source = write_source(tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([2], ["b"])})
     config = partitioned_config(source)
     run(dest, config)
     before = manifest_entry(dest)
-
-    reads = []
-    original = replicate.Destination.read_footer
-
-    def read_footer(self, *parts):
-        reads.append(parts)
-        return original(self, *parts)
-
-    monkeypatch.setattr(replicate.Destination, "read_footer", read_footer)
-    monkeypatch.setattr(filesource.Sources, "open", lambda *a: pytest.fail("downloaded"))
     later = NOW + timedelta(days=30)
     assert run(dest, config, now=later) == {}
     entry = manifest_entry(dest)
     assert (entry["status"], entry["checked"]) == ("unchanged", later.isoformat())
     assert entry["partitions"] == before["partitions"]
-    # partitions described in the manifest (same size and etag): footers not read
-    assert reads == [replicate.change_log_parts(STREAMS)]
-    # an option changed: downloaded and compared, but nothing to upload
-    monkeypatch.undo()
-    config[STREAMS]["primary_key"] = "gnis_name_1"
-    config[STREAMS].pop("column_types")
-    assert run(dest, config, now=later + timedelta(days=30)) == {}
-    assert manifest_entry(dest)["status"] == "changed"  # column type changed
+    assert len(changes(dest, STREAMS)) == 1
 
 
 def test_partitioned_changes(tmp_path, dest):
@@ -549,7 +530,8 @@ def test_partitioned_changes(tmp_path, dest):
     config = partitioned_config(source)
     run(dest, config)
     etag_b = manifest_entry(dest)["partitions"]["BBBB"]["etag"]
-    # AAAA: 2 updated, 3 moves to CCCC (new), 6 inserted; DDDD removed (5 deleted)
+    # AAAA: 2 updated, 3 moves to CCCC (new: deleted and inserted), 6 inserted;
+    # DDDD removed (5 deleted)
     write_source(
         tmp_path,
         {
@@ -563,8 +545,12 @@ def test_partitioned_changes(tmp_path, dest):
     assert run(dest, config, now=later) == {}
     row = changes(dest, STREAMS)[-1]
     assert row["kind"] == "changed"
-    assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == ([6], [5], [2, 3])
-    assert (row["inserted"], row["deleted"], row["updated"]) == (1, 1, 2)
+    assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == (
+        [3, 6],
+        [3, 5],
+        [2],
+    )
+    assert (row["inserted"], row["deleted"], row["updated"]) == (2, 2, 1)
     assert row["partitions_added"] == ["CCCC"]
     assert row["partitions_removed"] == ["DDDD"]
     assert row["partitions_changed"] == ["AAAA"]
@@ -580,12 +566,12 @@ def test_partitioned_changes(tmp_path, dest):
         io.BytesIO(dest.read_bytes(STREAMS, *row["records_file"].split("/")))
     ).to_pylist()
     assert [(r["_change_type"], r["waterbody_poly_id"]) for r in records] == [
+        ("insert", 3),
         ("insert", 6),
+        ("delete", 3),
         ("delete", 5),
         ("update_preimage", 2),
         ("update_postimage", 2),
-        ("update_preimage", 3),
-        ("update_postimage", 3),
     ]
 
 
@@ -642,7 +628,7 @@ def test_partitioned_failed_upload_completed(tmp_path, dest, monkeypatch):
     assert len(changes(dest, STREAMS)) == 2
 
 
-def test_partitioned_failed_upload_source_changed(tmp_path, dest, monkeypatch, caplog):
+def test_partitioned_failed_upload_source_changed(tmp_path, dest, monkeypatch):
     source = write_source(
         tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([2], ["b"])}, mtime=1_700_000_000
     )
@@ -658,13 +644,11 @@ def test_partitioned_failed_upload_source_changed(tmp_path, dest, monkeypatch, c
     write_source(
         tmp_path, {"AAAA": lakes([1], ["A"]), "BBBB": lakes([2], ["C"])}, mtime=1_900_000_000
     )
-    assert run(dest, config, now=later + timedelta(days=1)) == {}
-    log_rows = changes(dest, STREAMS)
-    # the failed run's row dropped: its change to AAAA is lost (and reported)
-    assert [r["kind"] for r in log_rows] == ["initial", "changed"]
-    assert log_rows[-1]["updated_keys"] == [2]
-    assert "Changes it uploaded in ['AAAA'] are not in the change log" in caplog.text
-    assert manifest_entry(dest)["content_hash"] == log_rows[-1]["current_content_hash"]
+    # left for a person to sort out: the table fails until then
+    failures = run(dest, config, now=later + timedelta(days=1))
+    assert "PartialUploadError" in failures[STREAMS]
+    assert "['BBBB']" in failures[STREAMS]
+    assert len(changes(dest, STREAMS)) == 2
 
 
 @pytest.mark.parametrize(
