@@ -252,9 +252,14 @@ def _download(url, path):
 # ---------------------------------------------------------------------------
 
 
+def list_tables(gdal_path):
+    """Names of the source's tables"""
+    return [name for name, _ in pyogrio.list_layers(gdal_path)]
+
+
 def find_table(gdal_path, source_table):
     """The source's name for a table, matched case-insensitively"""
-    names = [name for name, _ in pyogrio.list_layers(gdal_path)]
+    names = list_tables(gdal_path)
     matches = [n for n in names if n.lower() == source_table.lower()]
     if not matches:
         raise SourceError(f"{gdal_path}: no table {source_table}")

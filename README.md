@@ -146,6 +146,48 @@ file's schema matches it. Otherwise name it after the file: the Digital Road Atl
 distribution's schema differs from the BCGW's `WHSE_BASEMAPPING.TRANSPORT_LINE`, so its
 tables are `transport_line`, `transport_line_type_code`, ...
 
+### Partitioned tables
+
+Some sources split a table into many source tables, eg the Freshwater Atlas stream
+network has one table per watershed group in `FWA_STREAM_NETWORKS_SP.zip`.
+`partition_tables` is a regular expression matching their names (the whole name,
+case-sensitive):
+
+```toml
+["whse_basemapping.fwa_stream_networks_sp"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_STREAM_NETWORKS_SP.zip"
+partition_tables = "[A-Z]{4}"
+primary_key = "linear_feature_id"
+column_types = { linear_feature_id = "int64", watershed_group_id = "int32" }
+```
+
+Each partition is written to `<table>/<table>/<source table>.parquet` (eg `.../BULK.parquet`),
+a file in the same format as other mirror files, whose footer also has `partition`. The
+table is still checked and logged as one table:
+
+- Its `content_hash` is the hash of its partitions' names and `content_hash`es, so it
+  changes when any partition changes, or a partition is added or removed.
+- A change adds one change log row for the whole table. Only the partitions whose content
+  changed are diffed and uploaded; the others aren't replaced. A partition added (or
+  removed) is diffed as if it had been empty (or as if it becomes empty). A record deleted
+  from one partition and inserted into another (by key) is counted as updated.
+- Keys must be unique across the table, not just within each partition.
+- Every partition must have the same columns and types: give types in `column_types`
+  where the source's differ.
+- A source matching no tables fails the table, rather than remove every partition.
+
+The partitions are uploaded after the change log, one by one, so a run can fail with only
+some of them uploaded. The change log's footer (`last_change`) lists the partitions its
+last row changed. The next check uploads the rest if the source is still as logged.
+Otherwise it drops the row and compares again: the changes to the partitions that were
+uploaded are then missing from the log, and the run warns which partitions those are.
+
+Unchanged partitions keep the source ETag they were written with, so the source and
+options a partitioned table was last checked against are recorded in its manifest entry
+(`source_checked`) instead. The source isn't downloaded while those, and the partitions in
+the mirror, are unchanged.
+
 ### Validating
 
 After editing, check the file against the live services:
@@ -155,7 +197,8 @@ After editing, check the file against the live services:
 This checks that the file is valid, that every table is available via WFS, and that every
 `hash_columns` / `ignore_columns` column exists in its table. File sources are read in
 place (only the zip's directory and the table definitions are downloaded) to check their
-tables and columns. An encrypted source can only be checked to exist.
+tables and columns (for a partitioned table: that some tables match `partition_tables`, and
+the first one's columns). An encrypted source can only be checked to exist.
 
 Exit codes (`--validate`): `0` valid, `3` problems found (listed in the log, and in
 `--report` if given), anything else: the check could not run (eg the services could not be
@@ -255,6 +298,7 @@ A folder per table, plus a manifest:
     <dest>/<table>/changes.parquet                  change log, one row per change
     <dest>/<table>/changes.json                     the change log without the key lists
     <dest>/<table>/changes/<timestamp>.parquet      optional: changed records (keep_change_records only)
+    <dest>/<table>/<table>/<partition>.parquet      a partitioned table's partitions, instead of <table>.parquet
 
 `<table>` is the lowercase table name, eg `whse_fish.pscis_assessment_svw`. `<timestamp>`
 is the run's start time, `YYYYMMDDTHHMMSSZ` (UTC). Every parquet file is zstd compressed
@@ -416,6 +460,14 @@ Each table's entry:
 | `checked` | time of the last successful check |
 | `changed` | time of the last change (the last change log row) |
 | `last_failure` | `{"time": …, "error": …}` if the last check failed; absent otherwise |
+| `source_checked` | partitioned tables: the source (`source_url`, `source_etag`), the table's options and the table's `content_hash` at the last check that read the source |
+| `partitions` | partitioned tables: `{partition: {path, size, etag, feature_count, schema_hash, content_hash, downloaded, geometry_types, bbox}}`, each as for a table's mirror file |
+
+A partitioned table's own `path` is its folder of partitions (ending `/`), `size` their
+total, `etag` null, `feature_count` their total, `bbox` and `geometry_types` their union,
+`downloaded` the latest of theirs, and `content_hash` the table's (see
+[Partitioned tables](#partitioned-tables)). Each check lists the folder, and reads the
+footer of each partition whose size or ETag isn't the manifest's.
 
 Every field except `replicated`, `status`, `checked`, `changed` and `last_failure` describes
 the mirror file, and changes only when the file is replaced. Each check reads them from the
@@ -457,6 +509,7 @@ columns doesn't read them.
 | `rekeyed` | bool | the key changed since the previous row (accepted with `rekey`): keys before and after don't refer to the same records |
 | `ignored_columns` | list\<string\> | `ignore_columns`, plus columns whose type changed in a way that can't be compared |
 | `dropped_null_geometry_previous`, `dropped_null_geometry_current` | int64 | records without geometry left out of a geometry-hashed comparison |
+| `partitions_added`, `partitions_removed`, `partitions_changed` | list\<string\> | partitioned tables: the partitions added, removed, and changed (unless `initial`); null for other tables |
 | `records_file` | string | path of the change records file, relative to the table's folder (`keep_change_records` only) |
 | `bcdata_version`, `fit_changedetector_version` | string | |
 

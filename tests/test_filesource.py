@@ -445,3 +445,263 @@ def test_column_types_config(column_types, message):
     )
     with pytest.raises(replicate.ConfigError, match=message):
         replicate.load_config(text, table_metadata={})
+
+
+# ---------------------------------------------------------------------------
+# partitioned tables
+# ---------------------------------------------------------------------------
+
+STREAMS = "whse_basemapping.fwa_stream_networks_sp"
+
+
+def partitioned_config(source, **extra):
+    return {
+        STREAMS: {
+            "schedule": "monthly",
+            "source": source,
+            "partition_tables": "[A-Z]{4}",
+            "primary_key": "waterbody_poly_id",
+            "column_types": {"waterbody_poly_id": "int32"},
+            "keep_change_records": True,
+            **extra,
+        }
+    }
+
+
+def partition_footer(dest, name):
+    data = dest.read_bytes(STREAMS, STREAMS, f"{name}.parquet")
+    return json.loads(pq.read_metadata(io.BytesIO(data)).metadata[b"bc2parquet"])
+
+
+def manifest_entry(dest):
+    return dest.read_json("manifest.json")["tables"][STREAMS]
+
+
+def test_partitioned_initial_load(tmp_path, dest):
+    source = write_source(
+        tmp_path,
+        {
+            "AAAA": lakes([1, 2], ["a", "b"]),
+            "BBBB": lakes([3], ["c"]),
+            "_max_linear_feature_id": codes([(1, "x")]),  # not a partition
+        },
+    )
+    assert run(dest, partitioned_config(source)) == {}
+    names = sorted(m["path"].rsplit("/", 1)[-1] for m in dest.list(STREAMS, STREAMS))
+    assert names == ["AAAA.parquet", "BBBB.parquet"]
+    meta = partition_footer(dest, "AAAA")
+    assert (meta["partition"], meta["feature_count"], meta["source_table"]) == ("AAAA", 2, "AAAA")
+    entry = manifest_entry(dest)
+    assert entry["path"] == f"{STREAMS}/{STREAMS}/"
+    assert entry["feature_count"] == 3
+    assert entry["status"] == "initial"
+    assert sorted(entry["partitions"]) == ["AAAA", "BBBB"]
+    part = entry["partitions"]["AAAA"]
+    assert part["path"] == f"{STREAMS}/{STREAMS}/AAAA.parquet"
+    assert {"size", "etag", "bbox", "content_hash", "feature_count"} <= set(part)
+    assert entry["content_hash"] == replicate.partitioned_content_hash(entry["partitions"])
+    [row] = changes(dest, STREAMS)
+    assert (row["kind"], row["current_feature_count"]) == ("initial", 3)
+
+
+def test_partitioned_unchanged(tmp_path, dest, monkeypatch):
+    source = write_source(
+        tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([2], ["b"])}, mtime=1_700_000_000
+    )
+    config = partitioned_config(source)
+    run(dest, config)
+    before = manifest_entry(dest)
+
+    reads = []
+    original = replicate.Destination.read_footer
+
+    def read_footer(self, *parts):
+        reads.append(parts)
+        return original(self, *parts)
+
+    monkeypatch.setattr(replicate.Destination, "read_footer", read_footer)
+    monkeypatch.setattr(filesource.Sources, "open", lambda *a: pytest.fail("downloaded"))
+    later = NOW + timedelta(days=30)
+    assert run(dest, config, now=later) == {}
+    entry = manifest_entry(dest)
+    assert (entry["status"], entry["checked"]) == ("unchanged", later.isoformat())
+    assert entry["partitions"] == before["partitions"]
+    # partitions described in the manifest (same size and etag): footers not read
+    assert reads == [replicate.change_log_parts(STREAMS)]
+    # an option changed: downloaded and compared, but nothing to upload
+    monkeypatch.undo()
+    config[STREAMS]["primary_key"] = "gnis_name_1"
+    config[STREAMS].pop("column_types")
+    assert run(dest, config, now=later + timedelta(days=30)) == {}
+    assert manifest_entry(dest)["status"] == "changed"  # column type changed
+
+
+def test_partitioned_changes(tmp_path, dest):
+    source = write_source(
+        tmp_path,
+        {
+            "AAAA": lakes([1, 2, 3], ["a", "b", "c"]),
+            "BBBB": lakes([4], ["d"]),
+            "DDDD": lakes([5], ["e"]),
+        },
+        mtime=1_700_000_000,
+    )
+    config = partitioned_config(source)
+    run(dest, config)
+    etag_b = manifest_entry(dest)["partitions"]["BBBB"]["etag"]
+    # AAAA: 2 updated, 3 moves to CCCC (new), 6 inserted; DDDD removed (5 deleted)
+    write_source(
+        tmp_path,
+        {
+            "AAAA": lakes([1, 2, 6], ["a", "B", "f"]),
+            "BBBB": lakes([4], ["d"]),
+            "CCCC": lakes([3], ["c"]),
+        },
+        mtime=1_800_000_000,
+    )
+    later = NOW + timedelta(days=30)
+    assert run(dest, config, now=later) == {}
+    row = changes(dest, STREAMS)[-1]
+    assert row["kind"] == "changed"
+    assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == ([6], [5], [2, 3])
+    assert (row["inserted"], row["deleted"], row["updated"]) == (1, 1, 2)
+    assert row["partitions_added"] == ["CCCC"]
+    assert row["partitions_removed"] == ["DDDD"]
+    assert row["partitions_changed"] == ["AAAA"]
+    assert (row["previous_feature_count"], row["current_feature_count"]) == (5, 5)
+
+    entry = manifest_entry(dest)
+    assert sorted(entry["partitions"]) == ["AAAA", "BBBB", "CCCC"]
+    assert entry["partitions"]["BBBB"]["etag"] == etag_b  # not uploaded again
+    assert not dest.exists(STREAMS, STREAMS, "DDDD.parquet")
+    assert entry["content_hash"] == row["current_content_hash"]
+
+    records = pq.read_table(
+        io.BytesIO(dest.read_bytes(STREAMS, *row["records_file"].split("/")))
+    ).to_pylist()
+    assert [(r["_change_type"], r["waterbody_poly_id"]) for r in records] == [
+        ("insert", 6),
+        ("delete", 5),
+        ("update_preimage", 2),
+        ("update_postimage", 2),
+        ("update_preimage", 3),
+        ("update_postimage", 3),
+    ]
+
+
+def test_partitioned_duplicate_key_across_partitions(tmp_path, dest):
+    source = write_source(tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([1], ["b"])})
+    failures = run(dest, partitioned_config(source))
+    assert "DuplicateKeyError" in failures[STREAMS]
+    assert not dest.list(STREAMS, STREAMS)
+
+
+def test_partitioned_no_partitions(tmp_path, dest):
+    source = write_source(tmp_path, {"_other": lakes([1], ["a"])})
+    assert "no tables in" in run(dest, partitioned_config(source))[STREAMS]
+
+
+def _fail_partition_upload(monkeypatch, name):
+    original = replicate.Destination.upload
+
+    def upload(self, local_path, *parts):
+        if parts[-1] == f"{name}.parquet":
+            raise OSError("upload failed")
+        return original(self, local_path, *parts)
+
+    monkeypatch.setattr(replicate.Destination, "upload", upload)
+
+
+def test_partitioned_failed_upload_completed(tmp_path, dest, monkeypatch):
+    source = write_source(
+        tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([2], ["b"])}, mtime=1_700_000_000
+    )
+    config = partitioned_config(source)
+    run(dest, config)
+    write_source(
+        tmp_path, {"AAAA": lakes([1], ["A"]), "BBBB": lakes([2], ["B"])}, mtime=1_800_000_000
+    )
+    _fail_partition_upload(monkeypatch, "BBBB")
+    later = NOW + timedelta(days=30)
+    assert "upload failed" in run(dest, config, now=later)[STREAMS]
+    assert len(changes(dest, STREAMS)) == 2
+    monkeypatch.undo()
+    # the source is as logged: the rest uploaded, no further row
+    assert run(dest, config, now=later + timedelta(days=1)) == {}
+    log_rows = changes(dest, STREAMS)
+    assert len(log_rows) == 2
+    assert log_rows[-1]["updated_keys"] == [1, 2]
+    entry = manifest_entry(dest)
+    assert entry["content_hash"] == log_rows[-1]["current_content_hash"]
+    assert (
+        partition_footer(dest, "BBBB")["content_hash"]
+        == (entry["partitions"]["BBBB"]["content_hash"])
+    )
+    # and the next check finds it current
+    assert run(dest, config, now=later + timedelta(days=40)) == {}
+    assert len(changes(dest, STREAMS)) == 2
+
+
+def test_partitioned_failed_upload_source_changed(tmp_path, dest, monkeypatch, caplog):
+    source = write_source(
+        tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([2], ["b"])}, mtime=1_700_000_000
+    )
+    config = partitioned_config(source)
+    run(dest, config)
+    write_source(
+        tmp_path, {"AAAA": lakes([1], ["A"]), "BBBB": lakes([2], ["B"])}, mtime=1_800_000_000
+    )
+    _fail_partition_upload(monkeypatch, "BBBB")
+    later = NOW + timedelta(days=30)
+    run(dest, config, now=later)
+    monkeypatch.undo()
+    write_source(
+        tmp_path, {"AAAA": lakes([1], ["A"]), "BBBB": lakes([2], ["C"])}, mtime=1_900_000_000
+    )
+    assert run(dest, config, now=later + timedelta(days=1)) == {}
+    log_rows = changes(dest, STREAMS)
+    # the failed run's row dropped: its change to AAAA is lost (and reported)
+    assert [r["kind"] for r in log_rows] == ["initial", "changed"]
+    assert log_rows[-1]["updated_keys"] == [2]
+    assert "Changes it uploaded in ['AAAA'] are not in the change log" in caplog.text
+    assert manifest_entry(dest)["content_hash"] == log_rows[-1]["current_content_hash"]
+
+
+@pytest.mark.parametrize(
+    "fields, message",
+    [
+        ({"partition_tables": "[A-Z"}, "partition_tables: "),
+        ({"partition_tables": ""}, "must be a regular expression"),
+        ({"partition_tables": "X", "source_table": "Y"}, "not both"),
+    ],
+)
+def test_partition_config_errors(fields, message):
+    text = '["t"]\nschedule = "weekly"\nsource = "/x.zip"\nprimary_key = "id"\n' + "".join(
+        f"{k} = {json.dumps(v)}\n" for k, v in fields.items()
+    )
+    with pytest.raises(replicate.ConfigError, match=message):
+        replicate.load_config(text, table_metadata={})
+
+
+def test_find_source_problems_partitioned(tmp_path):
+    source = write_source(tmp_path, {"AAAA": lakes([1], ["a"])})
+    config = partitioned_config(source, ignore_columns=["nope"])
+    config["x.none"] = {**config[STREAMS], "partition_tables": "[0-9]+"}
+    config["x.none"].pop("ignore_columns")
+    problems = replicate.find_source_problems(config)
+    assert problems == [
+        (STREAMS, f"column `nope` not found in {source}"),
+        ("x.none", f"no tables in {source} match `[0-9]+`"),
+    ]
+
+
+def test_partitioned_columns_differ(tmp_path, dest):
+    odd = lakes([2], ["b"])
+    odd["EXTRA"] = ["x"]
+    source = write_source(
+        tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": odd, "CCCC": lakes([3], ["c"])}
+    )
+    failures = run(dest, partitioned_config(source))
+    assert "BBBB: extra ['extra']" in failures[STREAMS]
+    columns = ["waterbody_poly_id", "gnis_name_1", "area_ha"]
+    assert run(dest, partitioned_config(source, columns=columns)) == {}
