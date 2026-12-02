@@ -504,16 +504,29 @@ def test_partitioned_initial_load(tmp_path, dest):
     assert (row["kind"], row["current_feature_count"]) == ("initial", 3)
 
 
-def test_partitioned_unchanged(tmp_path, dest):
-    source = write_source(tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([2], ["b"])})
+def test_partitioned_unchanged(tmp_path, dest, monkeypatch):
+    source = write_source(
+        tmp_path, {"AAAA": lakes([1], ["a"]), "BBBB": lakes([2], ["b"])}, mtime=1_700_000_000
+    )
     config = partitioned_config(source)
     run(dest, config)
     before = manifest_entry(dest)
+    assert before["source_checked"]["options"]["partition_tables"] == "[A-Z]{4}"
+
+    monkeypatch.setattr(filesource.Sources, "open", lambda *a: pytest.fail("downloaded"))
     later = NOW + timedelta(days=30)
     assert run(dest, config, now=later) == {}
     entry = manifest_entry(dest)
     assert (entry["status"], entry["checked"]) == ("unchanged", later.isoformat())
     assert entry["partitions"] == before["partitions"]
+    monkeypatch.undo()
+
+    # an option changed: downloaded and compared (nothing to upload), then recorded
+    config[STREAMS]["columns"] = ["waterbody_poly_id", "gnis_name_1", "area_ha"]
+    assert run(dest, config, now=later + timedelta(days=30)) == {}
+    entry = manifest_entry(dest)
+    assert entry["status"] == "unchanged"
+    assert entry["source_checked"]["options"]["columns"] == config[STREAMS]["columns"]
     assert len(changes(dest, STREAMS)) == 1
 
 

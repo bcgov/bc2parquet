@@ -178,9 +178,11 @@ table is still checked and logged as one table:
   where the source's differ.
 - A source matching no tables fails the table, rather than remove every partition.
 
-A partitioned table's source is downloaded on every check (unlike other file sources,
-see [File sources](#file-sources)): unchanged partitions aren't replaced, so their footers
-don't record the source's current ETag.
+Unchanged partitions aren't replaced, so their footers keep the source ETag they were
+written with. The table's manifest entry records the source's ETag and the table's options
+(`partition_tables`, `primary_key`, `columns`, `column_types`) at each check instead
+(`source_checked`), and the source isn't downloaded while those are unchanged (and no
+partitions are waiting to be uploaded, see below).
 
 The partitions are uploaded after the change log, one by one, so while a change is being
 uploaded, or after a run that failed part way through, the mirror has some partitions
@@ -463,6 +465,7 @@ Each table's entry:
 | `checked` | time of the last successful check |
 | `changed` | time of the last change (the last change log row) |
 | `last_failure` | `{"time": …, "error": …}` if the last check failed; absent otherwise |
+| `source_checked` | partitioned tables: `{source_etag, options}` at the last check that read the source |
 | `partitions` | partitioned tables: `{partition: {path, size, etag, feature_count, schema_hash, content_hash, downloaded, geometry_types, bbox}}`, each as for a table's mirror file |
 
 A partitioned table's own `path` is its folder of partitions (ending `/`), `size` their

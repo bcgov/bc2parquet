@@ -116,7 +116,9 @@ MANIFEST_FIELDS = (
     "checked",
     "changed",
     "last_failure",
-    "partitions",  # partitioned tables
+    # partitioned tables
+    "source_checked",
+    "partitions",
 )
 
 # --validate: distinct from the exit code of an unhandled exception (1), so CI can
@@ -1291,6 +1293,24 @@ class Download:
         path, _ = self.sources.open(fields["source"], fields.get("source_password"))
         return partition_names(fields, filesource.list_tables(path))
 
+    def source_state(self, table):
+        """A partitioned table's source ETag and options (as its manifest entry's
+        source_checked records them): the downloaded source's, or else from a HEAD
+        request"""
+        fields = self.config[table]
+        source = fields["source"]
+        current = self.sources.current
+        if current and current[0] == source:
+            info = current[3]
+        else:
+            if source not in self.source_info:
+                self.source_info[source] = filesource.source_info(source)
+            info = self.source_info[source]
+        return {
+            "source_etag": info.get("etag"),
+            "options": {k: fields.get(k) for k in PARTITION_OPTIONS},
+        }
+
     def is_current(self, table, mirror_meta):
         """Whether a file source's mirror file is current: the source's ETag and the
         table's options are those it was written from"""
@@ -1554,6 +1574,10 @@ def describe_file(table, footer):
 # ---------------------------------------------------------------------------
 
 
+# the options a partitioned table's partitions are written with
+PARTITION_OPTIONS = ("partition_tables", "primary_key", "columns", "column_types")
+
+
 def partition_parts(table, partition=None):
     """Path of a partitioned table's folder of partitions, or of one partition"""
     if partition is None:
@@ -1791,6 +1815,21 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         change = last_change(log_footer[0]) if log_footer else None
         unpublished = unpublished_partitions(change, mirror)
 
+        # the source's ETag and the table's options are those last checked: the
+        # source is unchanged (unchanged partitions keep the ETag they were written
+        # with, so the manifest records it rather than their footers)
+        checked = read_manifest(dest)["tables"].get(table, {}).get("source_checked")
+        if (
+            mirror
+            and not unpublished
+            and checked
+            and checked.get("source_etag")
+            and checked == download.source_state(table)
+        ):
+            log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
+            result["status"] = "unchanged"
+            return result
+
         names = download.partitions(table)
         if not names:
             raise filesource.SourceError(
@@ -1806,6 +1845,7 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         }
         check_partition_schemas(table, new)
         new_meta = partitioned_state(new_parts)
+        result["source_checked"] = download.source_state(table)
         # keys must be unique across partitions, not just within each
         key_columns = keys.hash_columns or [keys.column]
         if not keys.allow_duplicates:
