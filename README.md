@@ -136,8 +136,9 @@ primary_key = "waterbody_poly_id"
 - `catalogue`: a BCGW object (eg `whse_basemapping.fwa_lakes_poly`) whose BC Data
   Catalogue record describes the table, as for WFS tables. The record's description,
   comments and column descriptions (for the columns in the file) and catalogue record
-  go in the file's footer, and its title, URL, license and publisher in the manifest.
-  The record is looked up once per run; if the lookup fails,
+  go in the file's footer, and its title, URL, license and publisher in the manifest. A
+  partitioned table's record is in its manifest entry only, refreshed on every check, not
+  in the partitions' footers. The record is looked up once per run; if the lookup fails,
   the table is written without it (as bcdata does), and the source is downloaded again
   on the next run to retry it. A catalogue edit is picked up the
   next time the source is downloaded (when it changes); adding or changing the option
@@ -147,8 +148,8 @@ primary_key = "waterbody_poly_id"
 
 Tables sharing a source must share a schedule. A run checks them together and downloads
 the source once. Each check that reads the source records its ETag (a local file: its
-size and modification time) and the table's options (`source_table`, `primary_key`,
-`columns`, `column_types`, `catalogue`) in the table's manifest entry
+size and modification time) and the table's options (`source_table`, `partition_tables`,
+`primary_key`, `columns`, `column_types`, `catalogue`) in the table's manifest entry
 (`source_checked`). While both are unchanged, the table is recorded as unchanged without
 downloading the source.
 
@@ -156,6 +157,52 @@ Name a table after its BCGW object (eg `whse_basemapping.fwa_lakes_poly`) only i
 file's schema matches it. Otherwise name it after the file: the Digital Road Atlas
 distribution's schema differs from the BCGW's `WHSE_BASEMAPPING.TRANSPORT_LINE`, so its
 tables are `transport_line`, `transport_line_type_code`, ...
+
+### Partitioned tables
+
+Some sources split a table into many source tables, eg the Freshwater Atlas stream
+network has one table per watershed group in `FWA_STREAM_NETWORKS_SP.zip`.
+`partition_tables` is a regular expression matching their names (the whole name,
+case-sensitive):
+
+```toml
+["whse_basemapping.fwa_stream_networks_sp"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_STREAM_NETWORKS_SP.zip"
+partition_tables = "[A-Z]{4}"
+primary_key = "linear_feature_id"
+column_types = { linear_feature_id = "int64", watershed_group_id = "int32" }
+```
+
+Each partition is written to `<table>/<table>/<source table>.parquet` (eg `.../BULK.parquet`),
+a file in the same format as other mirror files, whose footer also has `partition`. The
+table is still checked and logged as one table:
+
+- Its `content_hash` is the hash of its partitions' names and `content_hash`es, so it
+  changes when any partition changes, or a partition is added or removed.
+- A change adds one change log row for the whole table. Only the partitions whose content
+  changed are diffed and uploaded; the others aren't replaced. A partition added (or
+  removed) is diffed as if it had been empty (or as if it becomes empty), so a record
+  that moves to another partition is logged as deleted from one and inserted into the
+  other.
+- Keys must be unique across the table, not just within each partition.
+- Every partition must have the same columns and types: give types in `column_types`
+  where the source's differ.
+- A source matching no tables fails the table, rather than remove every partition.
+
+As for other file sources, the source isn't downloaded while its ETag and the table's
+options are unchanged (and no partitions are waiting to be uploaded, see below).
+Unchanged partitions aren't replaced, so their footers keep the source ETag they were
+written with.
+
+The partitions are uploaded after the change log, one by one, so while a change is being
+uploaded, or after a run that failed part way through, the mirror has some partitions
+from the new version and some from the previous one. The change log's footer
+(`last_change`) lists the partitions its last row changed, and the table's next check (on
+the next run: a failed table is still due) uploads those the mirror is missing. If the
+source has changed again by then, the table fails with a `PartialUploadError` until
+someone deletes the change log's last row (and its records file) and the partitions it
+changed.
 
 ### Validating
 
@@ -166,7 +213,8 @@ After editing, check the file against the live services:
 This checks that the file is valid, that every table is available via WFS, and that every
 `hash_columns` / `ignore_columns` column exists in its table. File sources are read in
 place (only the zip's directory and the table definitions are downloaded) to check their
-tables and columns. An encrypted source can only be checked to exist. Each
+tables and columns (for a partitioned table: that some tables match `partition_tables`, and
+the first one's columns). An encrypted source can only be checked to exist. Each
 `catalogue` is checked to have a BC Data Catalogue record.
 
 Exit codes (`--validate`): `0` valid, `3` problems found (listed in the log, and in
@@ -268,6 +316,7 @@ A folder per table, plus a manifest:
     <dest>/<table>/changes.parquet                  change log, one row per change
     <dest>/<table>/changes.json                     the change log without the key lists
     <dest>/<table>/changes/<timestamp>.parquet      optional: changed records (keep_change_records only)
+    <dest>/<table>/<table>/<partition>.parquet      a partitioned table's partitions, instead of <table>.parquet
 
 `<table>` is the lowercase table name, eg `whse_fish.pscis_assessment_svw`. `<timestamp>`
 is the run's start time, `YYYYMMDDTHHMMSSZ` (UTC). Every parquet file is zstd compressed
@@ -367,6 +416,7 @@ the GeoParquet `geo` metadata's `creator` names the library that wrote the file
 | `source_etag`, `source_last_modified` | identify the version of the zip the file was written from |
 | `columns_selected` | the `columns` option, or null for all columns |
 | `column_types` | the `column_types` option, or null |
+| `partition` | a partitioned table's partition (its source table) |
 
 Types are the source's, or those in `column_types`. Its columns are the source's, lowercased, with the geometry (if any) last, as `geometry`,
 without the columns the geodatabase maintains from the geometry (eg `GEOMETRY_Length`,
@@ -426,6 +476,9 @@ the tests check every manifest the script writes against it. In short:
 - `changes`: the table's `changes.json`
 - `replication`: the script's state: `replicated`, `status`, `checked`, `changed`,
   `last_failure`, and for file sources `source_checked`
+- `partitions`: a partitioned table's files. The table's own `path` is their folder
+  (ending `/`), it has no `etag`, and its other file fields are their totals or union
+  (see [Partitioned tables](#partitioned-tables))
 
 Every field outside `replication` describes the mirror file, and changes only when the
 file is replaced. Each check reads them from the
@@ -467,6 +520,7 @@ columns doesn't read them.
 | `rekeyed` | bool | the key changed since the previous row (accepted with `rekey`): keys before and after don't refer to the same records |
 | `ignored_columns` | list\<string\> | `ignore_columns`, plus columns whose type changed in a way that can't be compared |
 | `dropped_null_geometry_previous`, `dropped_null_geometry_current` | int64 | records without geometry left out of a geometry-hashed comparison |
+| `partitions_added`, `partitions_removed`, `partitions_changed` | list\<string\> | partitioned tables: the partitions added, removed, and changed (unless `initial`); null for other tables |
 | `records_file` | string | path of the change records file, relative to the table's folder (`keep_change_records` only) |
 | `bcdata_version`, `fit_changedetector_version` | string | |
 

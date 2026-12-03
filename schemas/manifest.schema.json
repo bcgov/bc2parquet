@@ -74,6 +74,13 @@
         "bbox": {"$ref": "#/$defs/bbox"}
       }
     },
+    "partition": {
+      "description": "One partition of a partitioned table: a mirror file.",
+      "type": "object",
+      "allOf": [{"$ref": "#/$defs/fileFields"}],
+      "required": ["path", "size", "etag", "feature_count", "schema_hash", "content_hash", "downloaded"],
+      "unevaluatedProperties": false
+    },
     "license": {
       "type": "object",
       "properties": {
@@ -129,6 +136,7 @@
               "additionalProperties": false,
               "properties": {
                 "source_table": {"$ref": "#/$defs/nullableString"},
+                "partition_tables": {"$ref": "#/$defs/nullableString"},
                 "primary_key": {"$ref": "#/$defs/nullableString"},
                 "columns": {"type": ["array", "null"], "items": {"type": "string"}},
                 "column_types": {
@@ -143,7 +151,7 @@
       }
     },
     "table": {
-      "description": "A table. A table whose checks have all failed has only replication.",
+      "description": "A table. A table whose checks have all failed has only replication. A partitioned table (with partitions) is a folder of files: path is the folder (ending /), it has no etag, size and feature_count are its partitions' totals, geometry_types and bbox their union, downloaded the latest of theirs, and content_hash the hash of their names and content_hashes.",
       "type": "object",
       "allOf": [{"$ref": "#/$defs/fileFields"}],
       "required": ["replication"],
@@ -155,7 +163,6 @@
           "publisher",
           "source_url",
           "size",
-          "etag",
           "changes",
           "feature_count",
           "primary_key",
@@ -184,7 +191,21 @@
           "type": "string"
         },
         "primary_key": {"description": "The table's primary key column, if it has one.", "$ref": "#/$defs/nullableString"},
-        "replication": {"$ref": "#/$defs/replication"}
+        "replication": {"$ref": "#/$defs/replication"},
+        "partitions": {
+          "description": "Partitioned tables: the partitions, by name (the source table's).",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"$ref": "#/$defs/partition"}
+        }
+      },
+      "if": {"required": ["partitions"]},
+      "then": {
+        "properties": {"path": {"pattern": "/$"}},
+        "not": {"required": ["etag"]}
+      },
+      "else": {
+        "dependentRequired": {"path": ["etag"]}
       },
       "unevaluatedProperties": false
     }

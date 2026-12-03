@@ -62,7 +62,15 @@
 #   catalogue     the BCGW object (eg whse_basemapping.fwa_lakes_poly) whose BC Data
 #                 Catalogue record describes the table, as for WFS tables: title,
 #                 license, description and column descriptions (in the manifest, and
-#                 in the file's footer)
+#                 in the file's footer; a partitioned table's in the manifest only)
+#   partition_tables  for a table split into one source table per partition (eg one
+#                 per watershed group): a regular expression matching the names of
+#                 those tables (the whole name, case-sensitive), eg "[A-Z]{4}". Each
+#                 is written to <table>/<table>/<source table>.parquet, and the
+#                 partitions are compared and logged as one table: only partitions
+#                 that changed are uploaded. Every partition must have the same
+#                 columns and types (give types in column_types where the source's
+#                 differ). Not with source_table
 #
 #   Column names are lowercased, and the geometry column named geometry. Columns the
 #   geodatabase maintains from the geometry (eg GEOMETRY_Length) are left out. Name a
@@ -348,6 +356,43 @@ catalogue = "whse_basemapping.fwa_wetlands_poly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "waterbody_poly_id"
 column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
+
+# Freshwater Atlas tables partitioned by watershed group: one table per group in
+# each zip (plus some tables whose names start with _, left out)
+
+["whse_basemapping.fwa_linear_boundaries_sp"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_linear_boundaries_sp"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_LINEAR_BOUNDARIES_SP.zip"
+partition_tables = "[A-Z]{4}"
+primary_key = "linear_feature_id"
+column_types = { linear_feature_id = "int64", watershed_group_id = "int32" }
+
+["whse_basemapping.fwa_stream_networks_sp"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_stream_networks_sp"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_STREAM_NETWORKS_SP.zip"
+partition_tables = "[A-Z]{4}"
+primary_key = "linear_feature_id"
+column_types = { linear_feature_id = "int64", watershed_group_id = "int32" }
+
+["whse_basemapping.fwa_watersheds_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_watersheds_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_WATERSHEDS_POLY.zip"
+partition_tables = "[A-Z]{4}"
+primary_key = "watershed_feature_id"
+# as cache.sh: COTR alone has an extra column, LWSC_ASSIGNED
+columns = [
+  "watershed_feature_id", "watershed_group_id", "watershed_type", "gnis_id_1", "gnis_name_1",
+  "gnis_id_2", "gnis_name_2", "gnis_id_3", "gnis_name_3", "waterbody_id", "waterbody_key",
+  "watershed_key", "fwa_watershed_code", "local_watershed_code", "watershed_group_code",
+  "left_right_tributary", "watershed_order", "watershed_magnitude", "local_watershed_order",
+  "local_watershed_magnitude", "area_ha", "river_area", "lake_area", "wetland_area",
+  "manmade_area", "glacier_area", "average_elevation", "average_slope", "aspect_north",
+  "aspect_south", "aspect_west", "aspect_east", "aspect_flat", "feature_code",
+]
+column_types = { watershed_feature_id = "int32", watershed_group_id = "int32" }
 
 # Digital Road Atlas: the public portion of the password protected distribution
 # (as smnorris/bcfishpass jobs/replicate_dra). Its schema differs from the BCGW's
