@@ -15,7 +15,10 @@ dependencies = [
     "obstore>=0.12.1",
     "pandas",
     "pyarrow>=21",
-    "shapely",
+    "pyogrio",
+    "pyproj",
+    "requests",
+    "shapely>=2.1",
 ]
 
 [project.optional-dependencies]

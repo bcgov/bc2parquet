@@ -41,7 +41,36 @@
 #                 has a row with the new key (until then, runs warn that it is still
 #                 set).
 #
-# Every table needs either a primary_key in table_metadata.toml or hash_columns here.
+#   FILE SOURCES: tables read from a file geodatabase in a zip file, rather than
+#   from the WFS (see filesource.py). They have no BC Data Catalogue record
+#
+#   source        URL (or absolute local path) of the zip file. It must hold one
+#                 .gdb folder. Tables with the same source share a schedule, and
+#                 are checked together from one download. A source whose ETag is
+#                 unchanged since the mirror file was written isn't downloaded
+#   source_table  the table's name in the geodatabase (case-insensitive). Default:
+#                 the table's name without its schema, eg fwa_lakes_poly
+#   source_password  name of the environment variable holding the zip's password
+#   primary_key   the key column for change detection (WFS tables take theirs from
+#                 table_metadata.toml). Or hash_columns, as for WFS tables
+#   columns       the columns to write (default all): eg only the public ones. The
+#                 geometry is always written
+#   column_types  types to cast columns to, eg { waterbody_poly_id = "int32" } (arrow
+#                 type names: int32, int64, float64, string, date32, ...). Checked: a
+#                 value the type can't hold (eg 1.5 as an integer) fails the table.
+#                 Other columns keep the source's types
+#   catalogue     the BCGW object (eg whse_basemapping.fwa_lakes_poly) whose BC Data
+#                 Catalogue record describes the table, as for WFS tables: title,
+#                 license, description and column descriptions (in the manifest, and
+#                 in the file's footer)
+#
+#   Column names are lowercased, and the geometry column named geometry. Columns the
+#   geodatabase maintains from the geometry (eg GEOMETRY_Length) are left out. Name a
+#   table after its BCGW object (eg whse_basemapping.fwa_lakes_poly) only if the
+#   file's schema matches it, otherwise after the file (eg transport_line)
+#
+# Every table needs either a primary_key (in table_metadata.toml, or here for file
+# sources) or hash_columns here.
 # All names must be lowercase.
 # After editing, validate against the live services:  python replicate.py --validate
 
@@ -192,3 +221,215 @@ schedule = "monthly"
 
 ["whse_wildlife_management.wcp_ungulate_winter_range_sp"]
 schedule = "monthly"
+
+
+# ---- file sources ----
+
+# Freshwater Atlas (FWA_BC.zip: the tables of the FWA that aren't partitioned by
+# watershed group). The schemas match the WFS tables, so the BCGW names are used.
+# Described by the WFS tables' catalogue records, except the code and 20k_50k tables
+# (not on the WFS, no record). Ids are stored as doubles in the geodatabase: column_types casts them as fwapg
+# cache.sh does (integer: int32, bigint: int64; the 20k_50k ids likewise)
+
+["whse_basemapping.fwa_assessment_watersheds_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_assessment_watersheds_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "watershed_feature_id"
+column_types = { watershed_feature_id = "int32", watershed_group_id = "int32" }
+
+["whse_basemapping.fwa_bays_and_channels_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_bays_and_channels_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "bay_and_channel_id"
+column_types = { bay_and_channel_id = "int32" }
+
+["whse_basemapping.fwa_coastlines_sp"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_coastlines_sp"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "linear_feature_id"
+column_types = { linear_feature_id = "int32", watershed_group_id = "int32" }
+
+["whse_basemapping.fwa_edge_type_codes"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "edge_type"
+
+["whse_basemapping.fwa_glaciers_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_glaciers_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
+
+["whse_basemapping.fwa_islands_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_islands_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "island_id"
+column_types = { island_id = "int32" }
+
+["whse_basemapping.fwa_lakes_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_lakes_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
+
+["whse_basemapping.fwa_manmade_waterbodies_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_manmade_waterbodies_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
+
+["whse_basemapping.fwa_named_point_features_sp"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_named_point_features_sp"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "named_point_feature_id"
+column_types = { named_point_feature_id = "int32" }
+
+["whse_basemapping.fwa_named_watersheds_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_named_watersheds_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "named_watershed_id"
+column_types = { named_watershed_id = "int32" }
+
+["whse_basemapping.fwa_obstructions_sp"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_obstructions_sp"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "obstruction_id"
+column_types = { obstruction_id = "int32", watershed_group_id = "int32", linear_feature_id = "int64" }
+
+["whse_basemapping.fwa_rivers_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_rivers_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
+
+["whse_basemapping.fwa_streams_20k_50k"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "stream_20k_50k_id"
+column_types = { stream_20k_50k_id = "int32", watershed_group_id_20k = "int32", linear_feature_id_20k = "int64" }
+
+["whse_basemapping.fwa_waterbodies_20k_50k"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "waterbody_20k_50k_id"
+column_types = { waterbody_20k_50k_id = "int32", watershed_group_id_20k = "int32", waterbody_poly_id_20k = "int32" }
+
+["whse_basemapping.fwa_waterbody_type_codes"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "waterbody_type"
+
+["whse_basemapping.fwa_watershed_groups_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_watershed_groups_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "watershed_group_id"
+column_types = { watershed_group_id = "int32" }
+
+["whse_basemapping.fwa_watershed_type_codes"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "watershed_type"
+
+["whse_basemapping.fwa_wetlands_poly"]
+schedule = "monthly"
+catalogue = "whse_basemapping.fwa_wetlands_poly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "waterbody_poly_id"
+column_types = { waterbody_poly_id = "int32", watershed_group_id = "int32" }
+
+# Digital Road Atlas: the public portion of the password protected distribution
+# (as smnorris/bcfishpass jobs/replicate_dra). Its schema differs from the BCGW's
+# WHSE_BASEMAPPING.TRANSPORT_LINE (which isn't on the WFS), so the tables are
+# named after the file: provisional names, to be confirmed
+["transport_line"]
+schedule = "weekly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/GBA/PROVINCE/transport_line.gdb.zip"
+source_password = "DRAPWD"
+primary_key = "transport_line_id"
+columns = [
+    "transport_line_id",
+    "custodian_partner_org",
+    "capture_date",
+    "data_capture_method_code",
+    "total_number_of_lanes",
+    "structured_name_1",
+    "structured_name_2",
+    "structured_name_3",
+    "structured_name_4",
+    "structured_name_5",
+    "highway_route_1",
+    "highway_exit_number",
+    "transport_line_type_code",
+    "transport_line_surface_code",
+    "transport_line_structure_code",
+]
+
+["transport_line_divided_code"]
+schedule = "weekly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/GBA/PROVINCE/transport_line.gdb.zip"
+source_password = "DRAPWD"
+primary_key = "transport_line_divided_code"
+columns = [
+    "transport_line_divided_code",
+    "description",
+    "create_integration_session_id",
+    "create_integration_date",
+    "modify_integration_session_id",
+    "modify_integration_date",
+]
+
+["transport_line_structure_code"]
+schedule = "weekly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/GBA/PROVINCE/transport_line.gdb.zip"
+source_password = "DRAPWD"
+primary_key = "transport_line_structure_code"
+columns = [
+    "transport_line_structure_code",
+    "description",
+    "create_integration_session_id",
+    "create_integration_date",
+    "modify_integration_session_id",
+    "modify_integration_date",
+]
+
+["transport_line_surface_code"]
+schedule = "weekly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/GBA/PROVINCE/transport_line.gdb.zip"
+source_password = "DRAPWD"
+primary_key = "transport_line_surface_code"
+columns = [
+    "transport_line_surface_code",
+    "description",
+    "create_integration_session_id",
+    "create_integration_date",
+    "modify_integration_session_id",
+    "modify_integration_date",
+]
+
+["transport_line_type_code"]
+schedule = "weekly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/GBA/PROVINCE/transport_line.gdb.zip"
+source_password = "DRAPWD"
+primary_key = "transport_line_type_code"
+columns = [
+    "transport_line_type_code",
+    "description",
+    "demographic_ind",
+    "road_class",
+    "create_integration_session_id",
+    "create_integration_date",
+    "modify_integration_session_id",
+    "modify_integration_date",
+]

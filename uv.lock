@@ -37,6 +37,10 @@ dependencies = [
     { name = "obstore" },
     { name = "pandas" },
     { name = "pyarrow" },
+    { name = "pyogrio" },
+    { name = "pyproj", version = "3.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "pyproj", version = "3.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "requests" },
     { name = "shapely" },
 ]
 
@@ -58,8 +62,11 @@ requires-dist = [
     { name = "obstore", specifier = ">=0.12.1" },
     { name = "pandas" },
     { name = "pyarrow", specifier = ">=21" },
+    { name = "pyogrio" },
+    { name = "pyproj" },
     { name = "pytest", marker = "extra == 'test'" },
-    { name = "shapely" },
+    { name = "requests" },
+    { name = "shapely", specifier = ">=2.1" },
 ]
 provides-extras = ["test"]
 

@@ -116,6 +116,29 @@
             "time": {"type": "string", "format": "date-time"},
             "error": {"type": "string"}
           }
+        },
+        "source_checked": {
+          "description": "File sources: the source's ETag and the table's options at the last check that read the source. The source isn't downloaded again while both are unchanged.",
+          "type": "object",
+          "required": ["source_etag", "options"],
+          "additionalProperties": false,
+          "properties": {
+            "source_etag": {"$ref": "#/$defs/nullableString"},
+            "options": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "source_table": {"$ref": "#/$defs/nullableString"},
+                "primary_key": {"$ref": "#/$defs/nullableString"},
+                "columns": {"type": ["array", "null"], "items": {"type": "string"}},
+                "column_types": {
+                  "type": ["object", "null"],
+                  "additionalProperties": {"type": "string"}
+                },
+                "catalogue": {"$ref": "#/$defs/nullableString"}
+              }
+            }
+          }
         }
       }
     },
@@ -130,6 +153,7 @@
           "catalogue_url",
           "license",
           "publisher",
+          "source_url",
           "size",
           "etag",
           "changes",
@@ -142,7 +166,7 @@
       },
       "properties": {
         "title": {
-          "description": "From the BC Data Catalogue record (the mirror file's footer); null without one.",
+          "description": "From the BC Data Catalogue record (the mirror file's footer, or a file source's catalogue option); null without one.",
           "$ref": "#/$defs/nullableString"
         },
         "catalogue_url": {"description": "The catalogue record's URL.", "$ref": "#/$defs/nullableString"},
@@ -151,6 +175,10 @@
           "oneOf": [{"$ref": "#/$defs/license"}, {"type": "null"}]
         },
         "publisher": {"description": "The catalogue record's publisher.", "$ref": "#/$defs/nullableString"},
+        "source_url": {
+          "description": "Where the table is read from: the WFS, or a file source's zip file.",
+          "$ref": "#/$defs/nullableString"
+        },
         "changes": {
           "description": "The table's readable change log (changes.json), relative to the manifest.",
           "type": "string"

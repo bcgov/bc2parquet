@@ -6,10 +6,14 @@
 
 Script to replicate BC open geographic data listed in `replication.toml` (downloaded with
 [bcdata](https://github.com/bcgov/bcdata_py)) to parquet files on object storage, logging
-what changed in each table between checks.
+what changed in each table between checks. Some tables are read from file geodatabases
+distributed as zip files instead (file sources, eg the Freshwater Atlas and the Digital
+Road Atlas).
 
 - `replication.toml`: the tables to replicate, and how to detect changes in each
 - `replicate.py`: the script, run on a schedule by `.github/workflows/replicate.yml`
+- `filesource.py`: reads file sources, and writes them as `bcdata.to_parquet` writes WFS
+  tables
 
 ## Running
 
@@ -107,12 +111,63 @@ key is:
 - a fit_changedetector hash of the columns (column `_bcdata_hash_key`) when they include
   `geometry`
 
+### File sources
+
+A table with a `source` is read from a file geodatabase in a zip file, at a URL or a local
+path, rather than from the WFS:
+
+```toml
+["whse_basemapping.fwa_lakes_poly"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "waterbody_poly_id"
+```
+
+- `source_table`: the table's name in the geodatabase, if not the table's own name
+  without its schema (matched case-insensitively)
+- `primary_key`: file sources have no entry in bcdata's table metadata, so give the key
+  here (or `hash_columns`)
+- `columns`: write only these columns (eg the public portion of a distribution). The
+  geometry is always written
+- `column_types`: types to cast columns to, eg `{ waterbody_poly_id = "int32" }` (arrow
+  type names). The Freshwater Atlas stores its ids as doubles. Casts are checked: a value
+  the type can't hold (eg `1.5` as an integer) fails the table. Other columns keep the
+  source's types
+- `catalogue`: a BCGW object (eg `whse_basemapping.fwa_lakes_poly`) whose BC Data
+  Catalogue record describes the table, as for WFS tables. The record's description,
+  comments and column descriptions (for the columns in the file) and catalogue record
+  go in the file's footer, and its title, URL, license and publisher in the manifest.
+  The record is looked up once per run; if the lookup fails,
+  the table is written without it (as bcdata does), and the source is downloaded again
+  on the next run to retry it. A catalogue edit is picked up the
+  next time the source is downloaded (when it changes); adding or changing the option
+  rewrites the file
+- `source_password`: the environment variable holding the zip's password. GDAL can't read
+  encrypted zips, so the geodatabase is extracted
+
+Tables sharing a source must share a schedule. A run checks them together and downloads
+the source once. Each check that reads the source records its ETag (a local file: its
+size and modification time) and the table's options (`source_table`, `primary_key`,
+`columns`, `column_types`, `catalogue`) in the table's manifest entry
+(`source_checked`). While both are unchanged, the table is recorded as unchanged without
+downloading the source.
+
+Name a table after its BCGW object (eg `whse_basemapping.fwa_lakes_poly`) only if the
+file's schema matches it. Otherwise name it after the file: the Digital Road Atlas
+distribution's schema differs from the BCGW's `WHSE_BASEMAPPING.TRANSPORT_LINE`, so its
+tables are `transport_line`, `transport_line_type_code`, ...
+
+### Validating
+
 After editing, check the file against the live services:
 
     uv run python replicate.py --validate [--report report.md]
 
 This checks that the file is valid, that every table is available via WFS, and that every
-`hash_columns` / `ignore_columns` column exists in its table.
+`hash_columns` / `ignore_columns` column exists in its table. File sources are read in
+place (only the zip's directory and the table definitions are downloaded) to check their
+tables and columns. An encrypted source can only be checked to exist. Each
+`catalogue` is checked to have a BC Data Catalogue record.
 
 Exit codes (`--validate`): `0` valid, `3` problems found (listed in the log, and in
 `--report` if given), anything else: the check could not run (eg the services could not be
@@ -134,7 +189,9 @@ For each due table:
    download is checked for missing or repeated records: the record count must match the
    count the WFS reported, and the primary key (if any) must be unique. Paging through a
    table that is edited during the download can skip or repeat records, so a download that
-   fails this check is retried once.
+   fails this check is retried once. A file source is written with `filesource.py`
+   instead (after downloading its zip, unless the source is unchanged, see
+   [File sources](#file-sources)), and fails if its primary key has nulls or duplicates.
 2. For `hash_columns` tables without `allow_duplicates`: fail if any records share
    `hash_columns` values. Checked on every download, so a key that stops being unique is
    reported the first time it happens.
@@ -250,7 +307,8 @@ installed. Otherwise, download the file first.
 
 ### `<table>.parquet`
 
-The file written by `bcdata.to_parquet`, unmodified: GeoParquet, lowercase column names,
+The file written by `bcdata.to_parquet` (or, for a file source, by `filesource.py` in the
+same format, see below), unmodified: GeoParquet, lowercase column names,
 geometry in `geometry`, in EPSG:3005 (BC Albers). Keys generated from `hash_columns` are not
 added to it. Rows are sorted along a Hilbert curve, in row groups of up to 50,000 rows,
 zstd compressed (level 15), following the
@@ -295,6 +353,26 @@ Its fields include:
 
 See [bcdata's `parquet.py`](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/parquet.py) for the full list and how the hashes are computed.
 
+A file source's file, written by `filesource.py`, has the same `bcdata` key, following
+bcdata's format: the same fields (the BC Data Catalogue ones from the `catalogue`
+option's record, or empty), without the WFS query fields, `bcdata_version` and
+`integer_columns_inferred`, plus the fields below. `source_url` tells the two apart, and
+the GeoParquet `geo` metadata's `creator` names the library that wrote the file
+(`bcdata` or `bc2parquet`).
+
+| Field | |
+|---|---|
+| `source_url` | the zip file |
+| `source_table` | the table's name in the geodatabase |
+| `source_etag`, `source_last_modified` | identify the version of the zip the file was written from |
+| `columns_selected` | the `columns` option, or null for all columns |
+| `column_types` | the `column_types` option, or null |
+
+Types are the source's, or those in `column_types`. Its columns are the source's, lowercased, with the geometry (if any) last, as `geometry`,
+without the columns the geodatabase maintains from the geometry (eg `GEOMETRY_Length`,
+`Shape_Area`). A table without a geometry (eg a code table) is plain Parquet, without
+GeoParquet metadata.
+
 ### `manifest.json`
 
 The index of the mirror, also the script's state (it schedules checks from
@@ -311,6 +389,7 @@ table and its files, with the script's replication state grouped under `replicat
       "catalogue_url": "https://catalogue.data.gov.bc.ca/dataset/…",
       "license": {"title": "…", "url": "…"},
       "publisher": "…",
+      "source_url": "https://openmaps.gov.bc.ca/geo/pub/wfs",
       "path": "whse_fish.pscis_assessment_svw/whse_fish.pscis_assessment_svw.parquet",
       "size": 4812345,
       "etag": "\"…\"",
@@ -340,12 +419,13 @@ the tests check every manifest the script writes against it. In short:
 
 - `title`, `catalogue_url`, `license`, `publisher`: from the table's BC Data Catalogue
   record (null without one)
+- `source_url`: the WFS, or a file source's zip file
 - `path`, `size`, `etag`, `feature_count`, `geometry_types`, `bbox`, `primary_key`,
   `schema_hash`, `content_hash`, `downloaded`: the mirror file, from its footer and the
   object store. `bbox` is in EPSG:3005 (BC Albers), not longitude/latitude
 - `changes`: the table's `changes.json`
-- `replication`: the script's state: `replicated`, `status`, `checked`, `changed` and
-  `last_failure`
+- `replication`: the script's state: `replicated`, `status`, `checked`, `changed`,
+  `last_failure`, and for file sources `source_checked`
 
 Every field outside `replication` describes the mirror file, and changes only when the
 file is replaced. Each check reads them from the
@@ -498,5 +578,6 @@ postimage. Columns are the current file's, then any found only in the previous f
 Columns whose type changed in a way that can't be compared are written as strings, so
 both files' rows fit one schema. A generated key is included as its column
 (`_bcdata_key` or `_bcdata_hash_key`).
-The file is GeoParquet 2.0 with the native geometry type, like the mirror files, but is not
-spatially sorted and is written as a single row group.
+The file is GeoParquet 2.0 with the native geometry type, like the mirror files (plain
+Parquet for a table without a geometry), but is not spatially sorted and is written as a
+single row group.
