@@ -2,15 +2,14 @@
 
 [![Lifecycle:Experimental](https://img.shields.io/badge/Lifecycle-Experimental-339999)](https://github.com/bcgov/repomountie/blob/master/doc/lifecycle-badges.md)
 
-Keeps a GeoParquet mirror of the BC tables listed in `replication.toml` (downloaded with
-[bcdata](https://github.com/bcgov/bcdata_py)), and logs what changed in each table between
-checks.
+**Proof of concept only, a quick prototype generated via prompt**
+
+Script to replicate BC open geographic data listed in `replication.toml` (downloaded with
+[bcdata](https://github.com/bcgov/bcdata_py)) to parquet files on object storage, logging
+what changed in each table between checks.
 
 - `replication.toml`: the tables to replicate, and how to detect changes in each
 - `replicate.py`: the script, run on a schedule by `.github/workflows/replicate.yml`
-
-The public mirror is at `https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata`. If you're using
-its data rather than running the script, start at [Destination layout](#destination-layout).
 
 ## Running
 
