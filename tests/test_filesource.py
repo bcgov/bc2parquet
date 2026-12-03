@@ -227,9 +227,16 @@ def test_row_order(tmp_path):
     assert geo["bbox"] == [399990.0, 999990.0, 1500010.0, 1700010.0]
     assert geo["crs"]["id"] == {"authority": "EPSG", "code": 3005}
 
+    # the footer's content hash is the hash of the file's rows
+    table = pq.read_table(out)
+    f = json.loads(meta.metadata[b"bcdata"])
+    hasher = filesource.ContentHasher(f["schema_hash"], list(table.schema))
+    hasher.update(table)
+    assert hasher.hexdigest() == f["content_hash"]
+
 
 def test_cast_rounding_fails(tmp_path):
-    # DuckDB's cast rounds 2.5 to an integer: checked, so the table fails
+    # casts are checked: a value the type can't hold fails the table
     gdf = lakes([1, 2], ["a", "b"])
     gdf["AREA_HA"] = [1.0, 2.5]
     with pytest.raises(filesource.SourceCheckError, match="area_ha: can't be written as int32"):
@@ -505,11 +512,10 @@ def test_column_types_checked(tmp_path, dest):
     config = {LAKES: config_for(source, column_types={"area_ha": "int64"})[LAKES]}
     failures = run(dest, config)
     assert "area_ha: can't be written as int64" in failures[LAKES]
-    config[LAKES]["column_types"] = {"waterbody_poly_id": "int64", "area_ha": "float32"}
+    config[LAKES]["column_types"] = {"waterbody_poly_id": "int64", "gnis_name_1": "large_string"}
     assert run(dest, config) == {}
     schema = pq.read_schema(io.BytesIO(mirror_file(dest, LAKES)))
-    assert str(schema.field("waterbody_poly_id").type) == "int64"
-    assert str(schema.field("area_ha").type) == "float"
+    assert str(schema.field("gnis_name_1").type) == "large_string"
     # changing column_types rewrites the file, although the source is unchanged
     config[LAKES]["column_types"] = {"waterbody_poly_id": "int32"}
     assert run(dest, config, now=NOW + timedelta(days=31)) == {}

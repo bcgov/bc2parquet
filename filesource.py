@@ -2,8 +2,9 @@
 2.0 file, in the format bcdata.to_parquet writes WFS tables, so that replicate.py
 handles both alike.
 
-The table is read and written with DuckDB (its spatial extension reads the
-geodatabase with GDAL), in the format bcdata.to_parquet writes:
+The table is read and sorted with DuckDB (its spatial extension reads the
+geodatabase with GDAL) and written with pyarrow, in the format bcdata.to_parquet
+writes:
 
 - the native Parquet GEOMETRY type (CRS as PROJJSON) plus GeoParquet "geo" metadata
 - rows sorted by the Hilbert key of each geometry's bbox midpoint (ties, and tables
@@ -35,6 +36,7 @@ import zipfile
 from datetime import UTC, datetime
 
 import duckdb
+import geoarrow.pyarrow as ga
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -58,8 +60,8 @@ BATCH_SIZE = 65536
 # features outside it are clamped to its edge). DuckDB's ST_Hilbert uses 16 bits per
 # axis, as bcdata's (geopandas' hilbert_distance, level 16): the keys are the same
 BC_BOUNDS = (200000.0, 300000.0, 1900000.0, 1750000.0)
-# DuckDB writes the native Parquet GEOMETRY type (with the CRS) only when asked; it
-# writes no "geo" metadata, so to_parquet adds its own
+# the staging file's geometry: the native Parquet GEOMETRY type (DuckDB writes it
+# only when asked)
 _GEO_OPTION = ", GEOPARQUET_VERSION 'V2'"
 # columns a file geodatabase maintains from the geometry, named after the geometry
 # column (lowercase)
@@ -85,27 +87,6 @@ _DUCKDB_GEOMETRY_TYPES = {
     "MULTIPOLYGON": "MultiPolygon",
     "GEOMETRYCOLLECTION": "GeometryCollection",
 }
-
-# column_types: arrow type names, as the files are read with pyarrow, and the DuckDB
-# types written as them
-COLUMN_TYPES = {
-    "int8": "TINYINT",
-    "int16": "SMALLINT",
-    "int32": "INTEGER",
-    "int64": "BIGINT",
-    "uint8": "UTINYINT",
-    "uint16": "USMALLINT",
-    "uint32": "UINTEGER",
-    "uint64": "UBIGINT",
-    "float": "FLOAT",
-    "float32": "FLOAT",
-    "double": "DOUBLE",
-    "float64": "DOUBLE",
-    "string": "VARCHAR",
-    "bool": "BOOLEAN",
-    "date32": "DATE",
-}
-_INTEGER_TYPES = {t for t in COLUMN_TYPES if "int" in t}
 
 HTTP_TIMEOUT = 60
 CHUNK_SIZE = 8 * 1024 * 1024
@@ -315,11 +296,12 @@ def table_columns(gdal_path, source_table):
     return columns, spatial
 
 
-def column_type(name):
-    """The DuckDB type of a column_types value (an arrow type name, eg "int32")"""
-    if name not in COLUMN_TYPES:
-        raise ValueError(f"unknown type {name!r} (one of {', '.join(COLUMN_TYPES)})")
-    return COLUMN_TYPES[name]
+def arrow_type(name):
+    """The arrow type of a column_types value (an arrow type alias, eg "int32")"""
+    try:
+        return pa.type_for_alias(name)
+    except (ValueError, KeyError) as e:
+        raise ValueError(f"unknown type {name!r}") from e
 
 
 def connect(temp_directory=None):
@@ -499,7 +481,7 @@ def to_parquet(
     provenance: further footer fields describing the source (eg source_url,
     source_etag). primary_key: checked (not null, unique) and recorded. columns:
     lowercase names of the columns to write (default all), in the source's order.
-    column_types: {column: type name (eg "int32")} to cast columns to.
+    column_types: {column: arrow type alias (eg "int32")} to cast columns to.
     table_definition: a BC Data Catalogue record (bcdata.bcdc.get_table_definition),
     to describe the table and its columns in the footer as bcdata does.
     """
@@ -538,33 +520,21 @@ def to_parquet(
         source = f"read_parquet({_literal(staging)})"
         if primary_key and n_features:
             _check_primary_key(con, source, primary_key, f"{gdal_path} {layer}")
-        _check_casts(con, source, column_types, f"{gdal_path} {layer}")
-
-        exprs = [
-            f"CAST({_quote(c)} AS {column_type(column_types[c])}) AS {_quote(c)}"
-            if c in column_types
-            else _quote(c)
+        staged = pq.read_schema(staging)
+        fields = [
+            pa.field(c, arrow_type(column_types[c]) if c in column_types else staged.field(c).type)
             for c in selected
         ]
-        if spatial:
-            exprs.append(_quote(GEOMETRY_COLUMN))
-        query = f"SELECT {', '.join(exprs)} FROM {source}"
-        # the arrow types the file is read with: from an empty file written alike
-        empty = os.path.join(tmpdir, "empty.parquet")
-        con.sql(f"COPY ({query} LIMIT 0) TO {_literal(empty)} (FORMAT parquet{_GEO_OPTION})")
-        fields = [
-            pa.field(f.name, pa.binary()) if f.name == GEOMETRY_COLUMN else f
-            for f in pq.read_schema(empty)
-        ]
-
         metadata = {}
         if spatial:
-            geometry_types, bbox = _geometry_summary(con, source)
             crs_json = pyproj.CRS.from_epsg(SRID).to_json_dict()
+            fields.append(pa.field(GEOMETRY_COLUMN, ga.wkb().with_crs(json.dumps(crs_json))))
+            geometry_types, bbox = _geometry_summary(con, source)
             metadata["geo"] = json.dumps(_geo_metadata(crs_json, geometry_types, bbox))
         pk_field = next((f for f in fields if f.name == primary_key), None)
         if pk_field is not None and pa.types.is_integer(pk_field.type):
             metadata["gdal:schema"] = json.dumps({"fid": primary_key})
+        schema = pa.schema(fields).with_metadata(metadata)
         footer = {
             "source": name,
             "source_table": layer,
@@ -578,26 +548,17 @@ def to_parquet(
             **_describe(table_definition, selected),
             "schema_hash": schema_hash(fields),
         }
-        # the rows as written: the staging file is in order, and read in order
+        # the content hash is of the rows as written: each batch is hashed as it is
+        # written
         hasher = ContentHasher(footer["schema_hash"], fields)
-        relation = con.sql(query)
-        reader = (
-            relation.to_arrow_reader(BATCH_SIZE)
-            if hasattr(relation, "to_arrow_reader")
-            else relation.fetch_arrow_reader(BATCH_SIZE)
-        )
-        for batch in reader:
-            hasher.update(pa.Table.from_batches([batch]))
-        footer["content_hash"] = hasher.hexdigest()
-        metadata[FOOTER_KEY] = json.dumps(footer)
-
         final = os.path.join(tmpdir, "final.parquet")
-        kv = ", ".join(f"{_literal(k)}: {_literal(v)}" for k, v in metadata.items())
-        con.sql(
-            f"COPY ({query}) TO {_literal(final)} (FORMAT parquet, COMPRESSION zstd, "
-            f"COMPRESSION_LEVEL {ZSTD_LEVEL}, ROW_GROUP_SIZE {ROW_GROUP_SIZE}, "
-            f"KV_METADATA {{{kv}}}{_GEO_OPTION})"
-        )
+        batches = pq.ParquetFile(staging).iter_batches(BATCH_SIZE)
+        with pq.ParquetWriter(
+            final, schema, compression="zstd", compression_level=ZSTD_LEVEL
+        ) as writer:
+            _write_row_groups(batches, schema, writer, hasher)
+            footer["content_hash"] = hasher.hexdigest()
+            writer.add_key_value_metadata({FOOTER_KEY: json.dumps(footer)})
         shutil.move(final, out_path)
     return out_path
 
@@ -639,27 +600,6 @@ def _stage(con, gdal_path, layer, info, selected, available, spatial, staging):
     return pq.read_metadata(staging).num_rows
 
 
-def _check_casts(con, source, column_types, where):
-    """Fail on a value its column_types type can't hold: one the cast fails on, or
-    (to an integer type) one the cast would round (DuckDB rounds 1.5 to 2)"""
-    if not column_types:
-        return
-    checks = []
-    for c, type_name in column_types.items():
-        col, target = _quote(c), column_type(type_name)
-        changed = f"TRY_CAST({col} AS {target}) IS NULL"
-        if type_name in _INTEGER_TYPES:
-            numeric = f"TRY_CAST({col} AS DOUBLE)"
-            changed += f" OR {numeric} IS NULL OR TRY_CAST({col} AS {target}) <> {numeric}"
-        checks.append(f"count(*) FILTER (WHERE {col} IS NOT NULL AND ({changed}))")
-    counts = con.sql(f"SELECT {', '.join(checks)} FROM {source}").fetchall()[0]
-    for (c, type_name), n in zip(column_types.items(), counts):
-        if n:
-            raise SourceCheckError(
-                f"{where}: {c}: can't be written as {type_name}: {n} values don't fit"
-            )
-
-
 def _geometry_summary(con, source):
     """(GeoParquet geometry type names, bbox) of the present geometries"""
     g = _quote(GEOMETRY_COLUMN)
@@ -676,3 +616,44 @@ def _geometry_summary(con, source):
         f"FROM {source} {present}"
     ).fetchall()[0]
     return types, None if bbox[0] is None else list(bbox)
+
+
+def _write_row_groups(batches, schema, writer, hasher):
+    """Write the sorted rows in row groups of ROW_GROUP_SIZE, cast to the schema's
+    types, hashing each table as it is written"""
+    geometry = schema.field(GEOMETRY_COLUMN) if GEOMETRY_COLUMN in schema.names else None
+
+    def finalize(batch):
+        arrays = []
+        for field in schema:
+            arr = batch.column(field.name)
+            if geometry is not None and field.name == GEOMETRY_COLUMN:
+                if isinstance(arr.type, pa.ExtensionType):
+                    arr = arr.storage
+                arr = pa.ExtensionArray.from_storage(field.type, arr.cast(pa.binary()))
+            elif arr.type != field.type:
+                try:  # checked: fails on a value the type can't hold
+                    arr = arr.cast(field.type, safe=True)
+                except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as e:
+                    raise SourceCheckError(
+                        f"{field.name}: can't be written as {field.type}: {e}"
+                    ) from e
+            arrays.append(arr)
+        return pa.Table.from_arrays(arrays, schema=schema)
+
+    def write(table):
+        hasher.update(table)
+        writer.write_table(table)
+
+    pending, pending_rows = [], 0
+    for batch in batches:
+        pending.append(finalize(batch))
+        pending_rows += batch.num_rows
+        if pending_rows >= ROW_GROUP_SIZE:
+            chunk = pa.concat_tables(pending).combine_chunks()
+            while chunk.num_rows >= ROW_GROUP_SIZE:
+                write(chunk.slice(0, ROW_GROUP_SIZE))
+                chunk = chunk.slice(ROW_GROUP_SIZE)
+            pending, pending_rows = [chunk], chunk.num_rows
+    if pending_rows:
+        write(pa.concat_tables(pending).combine_chunks())

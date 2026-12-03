@@ -347,7 +347,7 @@ def _check_source_fields(table, fields):
             if not isinstance(type_name, str):
                 raise ConfigError(f"{table}: column_types: {column} must be a type name")
             try:
-                filesource.column_type(type_name)
+                filesource.arrow_type(type_name)
             except ValueError as e:
                 raise ConfigError(f"{table}: column_types: {column}: {e}") from e
             if "columns" in fields and column not in fields["columns"]:
