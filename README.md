@@ -1,5 +1,7 @@
 # bc2parquet
 
+[![Lifecycle:Experimental](https://img.shields.io/badge/Lifecycle-Experimental-339999)](https://github.com/bcgov/repomountie/blob/master/doc/lifecycle-badges.md)
+
 Keeps a GeoParquet mirror of the BC tables listed in `replication.toml`, and logs what
 changed in each table between checks. Most tables are downloaded from the DataBC WFS with
 [bcdata](https://github.com/bcgov/bcdata_py). Others are read from file geodatabases
