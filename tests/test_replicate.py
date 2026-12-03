@@ -864,3 +864,142 @@ def test_change_records_geoparquet(dest, download):
     rows = records(dest, record)
     assert rows.crs.to_epsg() == 3005
     assert len(rows) == 4
+
+
+# ---- failed runs ----
+
+
+def fail_mirror_upload(dest, monkeypatch):
+    """Make uploads of mirror files fail (the change log and records still upload)"""
+    upload = dest.upload
+
+    def failing(local_path, *parts):
+        if parts[-1] == f"{parts[0]}.parquet":
+            raise OSError("mirror upload failed")
+        return upload(local_path, *parts)
+
+    monkeypatch.setattr(dest, "upload", failing)
+
+
+def test_failed_mirror_upload_logged_once(dest, download, monkeypatch):
+    download.data = {TABLE: gdf([1, 2], ["a", "b"])}
+    run(dest, download, tables=[TABLE])
+    download.data[TABLE] = gdf([1, 2], ["a", "B"])
+    download.downloaded = (NOW + timedelta(days=7)).isoformat()
+    with monkeypatch.context() as m:
+        fail_mirror_upload(dest, m)
+        failures = run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
+    assert "mirror upload failed" in failures[TABLE]
+    # the change is logged, the mirror file is the old one
+    assert len(changes(dest, TABLE)) == 2
+    assert listed(dest, TABLE, "changes") == [f"{TABLE}/changes/20261201T060000Z.parquet"]
+
+    # the next run drops the unpublished row, and logs the change once
+    later = NOW + timedelta(days=8)
+    download.downloaded = later.isoformat()
+    assert run(dest, download, now=later, tables=[TABLE]) == {}
+    rows = changes(dest, TABLE)
+    assert [r["kind"] for r in rows] == ["initial", "changed"]
+    assert rows[-1]["_commit_timestamp"] == later
+    assert rows[-1]["updated_keys"] == [2]
+    assert listed(dest, TABLE, "changes") == [f"{TABLE}/changes/20261202T060000Z.parquet"]
+    assert [c["kind"] for c in dest.read_json(TABLE, "changes.json")["changes"]] == [
+        "initial",
+        "changed",
+    ]
+    assert read_gdf(dest, TABLE, f"{TABLE}.parquet")["name"].tolist() == ["a", "B"]
+    # and the run after that finds it published
+    assert run(dest, download, now=NOW + timedelta(days=15), tables=[TABLE]) == {}
+    assert len(changes(dest, TABLE)) == 2
+    assert manifest_tables(dest)[TABLE]["status"] == "unchanged"
+
+
+def test_failed_initial_upload_logged_once(dest, download, monkeypatch):
+    download.data = {TABLE: gdf([1], ["a"])}
+    with monkeypatch.context() as m:
+        fail_mirror_upload(dest, m)
+        assert TABLE in run(dest, download, tables=[TABLE])
+    assert not dest.exists(TABLE, f"{TABLE}.parquet")
+    later = NOW + timedelta(days=1)
+    download.downloaded = later.isoformat()
+    assert run(dest, download, now=later, tables=[TABLE]) == {}
+    rows = changes(dest, TABLE)
+    assert [(r["kind"], r["_commit_timestamp"]) for r in rows] == [("initial", later)]
+
+
+def test_failed_upload_then_reverted(dest, download, monkeypatch):
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    download.data[TABLE] = gdf([1], ["b"])
+    download.downloaded = (NOW + timedelta(days=7)).isoformat()
+    with monkeypatch.context() as m:
+        fail_mirror_upload(dest, m)
+        assert TABLE in run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
+    # back to what the mirror has: the logged change never reached the mirror
+    download.data[TABLE] = gdf([1], ["a"])
+    download.downloaded = (NOW + timedelta(days=8)).isoformat()
+    assert run(dest, download, now=NOW + timedelta(days=8), tables=[TABLE]) == {}
+    assert [r["kind"] for r in changes(dest, TABLE)] == ["initial"]
+    assert [c["kind"] for c in dest.read_json(TABLE, "changes.json")["changes"]] == ["initial"]
+    assert listed(dest, TABLE, "changes") == []
+    assert manifest_tables(dest)[TABLE]["status"] == "unchanged"
+
+
+def test_change_log_without_last_change(dest, download):
+    # a change log written before the footer recorded its last change (eg by
+    # bcdata_py) is taken as published
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    log_table = read_table(dest, TABLE, "changes.parquet").replace_schema_metadata({})
+    buf = io.BytesIO()
+    pq.write_table(log_table, buf)
+    dest.put(buf.getvalue(), TABLE, "changes.parquet")
+    download.data[TABLE] = gdf([1], ["b"])
+    assert run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE]) == {}
+    assert [r["kind"] for r in changes(dest, TABLE)] == ["initial", "changed"]
+
+
+def test_manifest_catches_up_with_mirror(dest, download, monkeypatch):
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    stale = dest.read_json("manifest.json")
+    # a run replaces the mirror file, but fails to record it in the manifest
+    download.data[TABLE] = gdf([1], ["b"])
+    download.downloaded = (NOW + timedelta(days=7)).isoformat()
+    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
+    dest.write_json(stale, "manifest.json", sort_keys=False)
+    # the next check (unchanged) refreshes the file fields
+    run(dest, download, now=NOW + timedelta(days=14), tables=[TABLE])
+    entry = manifest_tables(dest)[TABLE]
+    head = obstore.head(dest.store, entry["path"])
+    footer = dest.read_bcdata_metadata(TABLE, f"{TABLE}.parquet")
+    assert entry["status"] == "unchanged"
+    assert (entry["size"], entry["etag"]) == (head["size"], head["e_tag"])
+    assert entry["content_hash"] == footer["content_hash"]
+    assert entry["downloaded"] == download.downloaded
+
+
+def test_count_duplicates_nulls(tmp_path):
+    path = tmp_path / "t.parquet"
+    pq.write_table(pyarrow.table({"a": ["x", None, "y"], "b": [1, 1, None]}), path)
+    assert replicate.count_duplicates(path, ["a"]) == 0
+    assert replicate.count_duplicates(path, ["b"]) == 1
+    assert replicate.count_duplicates(path, ["a", "b"]) == 0
+    pq.write_table(pyarrow.table({"a": ["x", None, None]}), path)
+    assert replicate.count_duplicates(path, ["a"]) == 1
+
+
+def test_empty_change_log(dest, download, tmp_path):
+    # a log whose rows were all dropped: its footer describes no file. It must not
+    # be taken for an unpublished change (there is no row to drop)
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    log_path = tmp_path / "log.parquet"
+    dest.download(log_path, *replicate.change_log_parts(TABLE))
+    empty = pq.read_table(log_path).slice(0, 0)
+    replicate.write_change_log(empty, log_path)
+    dest.upload(log_path, *replicate.change_log_parts(TABLE))
+    assert run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE]) == {}
+    download.data = {TABLE: gdf([1, 2], ["a", "b"])}
+    assert run(dest, download, now=NOW + timedelta(days=14), tables=[TABLE]) == {}
+    assert [r["kind"] for r in changes(dest, TABLE)] == ["changed"]

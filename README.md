@@ -155,7 +155,10 @@ For each due table:
    a key change needs no rekey, as no logged keys refer to records by the old key.
 5. Uploads are ordered so that every uploaded mirror file has a change log row: the change
    records file (with `keep_change_records` only), then `changes.parquet`, `changes.json`,
-   and the mirror file last.
+   and the mirror file last. If a run fails after logging a change but before uploading
+   the mirror file, the next check of the table drops that change log row (and its records
+   file) and compares again. It finds the row by the `last_change` key in the change log's
+   footer: the `content_hash` and `downloaded` of the mirror file the last row describes.
 6. `manifest.json` is written after each table, so progress survives a failed or
    cancelled run.
 
@@ -338,7 +341,7 @@ Each table's entry:
 | `title`, `catalogue_url`, `license`, `publisher` | from the BC Data Catalogue record (`catalogue` in the mirror file's footer); null if the file has none |
 | `path` | the mirror file, relative to the manifest |
 | `size` | the mirror file's size in bytes |
-| `etag` | the mirror file's ETag as the store returned it on upload, quoted as in an HTTP `ETag` header. Compare it with a HEAD request's to tell whether a copy is current without downloading the file. It is not necessarily an MD5 of the file: S3-compatible stores give multipart uploads (files over 5 MB) a different form of ETag |
+| `etag` | the mirror file's ETag as the store reports it, quoted as in an HTTP `ETag` header. Compare it with a HEAD request's to tell whether a copy is current without downloading the file. It is not necessarily an MD5 of the file: S3-compatible stores give multipart uploads (files over 5 MB) a different form of ETag |
 | `changes` | the readable change log (`changes.json`), relative to the manifest |
 | `feature_count` | from the mirror file's `bcdata` footer metadata |
 | `geometry_types`, `bbox` | from the mirror file's GeoParquet `geo` metadata. `bbox` is `[xmin, ymin, xmax, ymax]` in EPSG:3005 (BC Albers), not longitude/latitude, and is absent when the table has no geometries |
@@ -350,7 +353,9 @@ Each table's entry:
 | `last_failure` | `{"time": …, "error": …}` if the last check failed; absent otherwise |
 
 Every field except `replicated`, `status`, `checked`, `changed` and `last_failure` describes
-the mirror file, and changes only when the file is replaced. A table that has failed every
+the mirror file, and changes only when the file is replaced. Each check reads them from the
+mirror file itself (its footer and size), so a manifest that missed an upload (a run that
+failed or was cancelled between the two) is corrected by the table's next check. A table that has failed every
 check so far has only `replicated` and `last_failure`.
 
 The manifest is written after each table's files are uploaded, so for a moment after a
