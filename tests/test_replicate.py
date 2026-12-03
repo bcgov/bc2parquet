@@ -987,3 +987,19 @@ def test_count_duplicates_nulls(tmp_path):
     assert replicate.count_duplicates(path, ["a", "b"]) == 0
     pq.write_table(pyarrow.table({"a": ["x", None, None]}), path)
     assert replicate.count_duplicates(path, ["a"]) == 1
+
+
+def test_empty_change_log(dest, download, tmp_path):
+    # a log whose rows were all dropped: its footer describes no file. It must not
+    # be taken for an unpublished change (there is no row to drop)
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    log_path = tmp_path / "log.parquet"
+    dest.download(log_path, *replicate.change_log_parts(TABLE))
+    empty = pq.read_table(log_path).slice(0, 0)
+    replicate.write_change_log(empty, log_path)
+    dest.upload(log_path, *replicate.change_log_parts(TABLE))
+    assert run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE]) == {}
+    download.data = {TABLE: gdf([1, 2], ["a", "b"])}
+    assert run(dest, download, now=NOW + timedelta(days=14), tables=[TABLE]) == {}
+    assert [r["kind"] for r in changes(dest, TABLE)] == ["changed"]

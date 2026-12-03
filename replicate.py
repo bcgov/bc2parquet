@@ -985,8 +985,9 @@ def last_change(log_footer):
 
 def is_published(change, mirror_meta):
     """Whether the mirror file is the one a change log's last row describes"""
-    if change is None:
-        return True  # no record of it: assume so
+    if change is None or change.get("content_hash") is None:
+        # no record of it (or an empty log): assume so
+        return True
     return bool(mirror_meta) and (
         (mirror_meta["content_hash"], mirror_meta.get("downloaded"))
         == (change["content_hash"], change["downloaded"])
