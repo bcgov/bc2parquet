@@ -6,10 +6,14 @@
 
 Script to replicate BC open geographic data listed in `replication.toml` (downloaded with
 [bcdata](https://github.com/bcgov/bcdata_py)) to parquet files on object storage, logging
-what changed in each table between checks.
+what changed in each table between checks. Some tables are read from file geodatabases
+distributed as zip files instead (file sources, eg the Freshwater Atlas and the Digital
+Road Atlas).
 
 - `replication.toml`: the tables to replicate, and how to detect changes in each
 - `replicate.py`: the script, run on a schedule by `.github/workflows/replicate.yml`
+- `filesource.py`: reads file sources, and writes them as `bcdata.to_parquet` writes WFS
+  tables
 
 ## Running
 
@@ -107,12 +111,111 @@ key is:
 - a fit_changedetector hash of the columns (column `_bcdata_hash_key`) when they include
   `geometry`
 
+### File sources
+
+A table with a `source` is read from a file geodatabase in a zip file, at a URL or a local
+path, rather than from the WFS:
+
+```toml
+["whse_basemapping.fwa_lakes_poly"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
+primary_key = "waterbody_poly_id"
+```
+
+- `source_table`: the table's name in the geodatabase, if not the table's own name
+  without its schema (matched case-insensitively)
+- `primary_key`: file sources have no entry in bcdata's table metadata, so give the key
+  here (or `hash_columns`)
+- `columns`: write only these columns (eg the public portion of a distribution). The
+  geometry is always written
+- `column_types`: types to cast columns to, eg `{ waterbody_poly_id = "int32" }` (arrow
+  type names). The Freshwater Atlas stores its ids as doubles. Casts are checked: a value
+  the type can't hold (eg `1.5` as an integer) fails the table. Other columns keep the
+  source's types
+- `catalogue`: a BCGW object (eg `whse_basemapping.fwa_lakes_poly`) whose BC Data
+  Catalogue record describes the table, as for WFS tables. The record's description,
+  comments and column descriptions (for the columns in the file) and catalogue record
+  go in the file's footer, and its title, URL, license and publisher in the manifest. A
+  partitioned table's record is in its manifest entry only, refreshed on every check, not
+  in the partitions' footers. The record is looked up once per run; if the lookup fails,
+  the table is written without it (as bcdata does), and the source is downloaded again
+  on the next run to retry it. A catalogue edit is picked up the
+  next time the source is downloaded (when it changes); adding or changing the option
+  rewrites the file
+- `source_password`: the environment variable holding the zip's password. GDAL can't read
+  encrypted zips, so the geodatabase is extracted
+
+Tables sharing a source must share a schedule. A run checks them together and downloads
+the source once. Each check that reads the source records its ETag (a local file: its
+size and modification time) and the table's options (`source_table`, `partition_tables`,
+`primary_key`, `columns`, `column_types`, `catalogue`) in the table's manifest entry
+(`source_checked`). While both are unchanged, the table is recorded as unchanged without
+downloading the source.
+
+Name a table after its BCGW object (eg `whse_basemapping.fwa_lakes_poly`) only if the
+file's schema matches it. Otherwise name it after the file: the Digital Road Atlas
+distribution's schema differs from the BCGW's `WHSE_BASEMAPPING.TRANSPORT_LINE`, so its
+tables are `transport_line`, `transport_line_type_code`, ...
+
+### Partitioned tables
+
+Some sources split a table into many source tables, eg the Freshwater Atlas stream
+network has one table per watershed group in `FWA_STREAM_NETWORKS_SP.zip`.
+`partition_tables` is a regular expression matching their names (the whole name,
+case-sensitive):
+
+```toml
+["whse_basemapping.fwa_stream_networks_sp"]
+schedule = "monthly"
+source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_STREAM_NETWORKS_SP.zip"
+partition_tables = "[A-Z]{4}"
+primary_key = "linear_feature_id"
+column_types = { linear_feature_id = "int64", watershed_group_id = "int32" }
+```
+
+Each partition is written to `<table>/<table>/<source table>.parquet` (eg `.../BULK.parquet`),
+a file in the same format as other mirror files, whose footer also has `partition`. The
+table is still checked and logged as one table:
+
+- Its `content_hash` is the hash of its partitions' names and `content_hash`es, so it
+  changes when any partition changes, or a partition is added or removed.
+- A change adds one change log row for the whole table. Only the partitions whose content
+  changed are diffed and uploaded; the others aren't replaced. A partition added (or
+  removed) is diffed as if it had been empty (or as if it becomes empty), so a record
+  that moves to another partition is logged as deleted from one and inserted into the
+  other.
+- Keys must be unique across the table, not just within each partition.
+- Every partition must have the same columns and types: give types in `column_types`
+  where the source's differ.
+- A source matching no tables fails the table, rather than remove every partition.
+
+As for other file sources, the source isn't downloaded while its ETag and the table's
+options are unchanged (and no partitions are waiting to be uploaded, see below).
+Unchanged partitions aren't replaced, so their footers keep the source ETag they were
+written with.
+
+The partitions are uploaded after the change log, one by one, so while a change is being
+uploaded, or after a run that failed part way through, the mirror has some partitions
+from the new version and some from the previous one. The change log's footer
+(`last_change`) lists the partitions its last row changed, and the table's next check (on
+the next run: a failed table is still due) uploads those the mirror is missing. If the
+source has changed again by then, the table fails with a `PartialUploadError` until
+someone deletes the change log's last row (and its records file) and the partitions it
+changed.
+
+### Validating
+
 After editing, check the file against the live services:
 
     uv run python replicate.py --validate [--report report.md]
 
 This checks that the file is valid, that every table is available via WFS, and that every
-`hash_columns` / `ignore_columns` column exists in its table.
+`hash_columns` / `ignore_columns` column exists in its table. File sources are read in
+place (only the zip's directory and the table definitions are downloaded) to check their
+tables and columns (for a partitioned table: that some tables match `partition_tables`, and
+the first one's columns). An encrypted source can only be checked to exist. Each
+`catalogue` is checked to have a BC Data Catalogue record.
 
 Exit codes (`--validate`): `0` valid, `3` problems found (listed in the log, and in
 `--report` if given), anything else: the check could not run (eg the services could not be
@@ -134,7 +237,9 @@ For each due table:
    download is checked for missing or repeated records: the record count must match the
    count the WFS reported, and the primary key (if any) must be unique. Paging through a
    table that is edited during the download can skip or repeat records, so a download that
-   fails this check is retried once.
+   fails this check is retried once. A file source is written with `filesource.py`
+   instead (after downloading its zip, unless the source is unchanged, see
+   [File sources](#file-sources)), and fails if its primary key has nulls or duplicates.
 2. For `hash_columns` tables without `allow_duplicates`: fail if any records share
    `hash_columns` values. Checked on every download, so a key that stops being unique is
    reported the first time it happens.
@@ -142,8 +247,8 @@ For each due table:
    mirror file's footer):
    - **initial**: no mirror file yet. A change log row is added and the file uploaded.
    - **unchanged**: same `content_hash` and the same catalogue metadata (`description`,
-     `comments`, `columns`, `catalogue`). Only the table's `checked` time and `status` in
-     `manifest.json` are updated (the mirror file isn't replaced).
+     `comments`, `columns`, `catalogue`). Only the table's `replication.checked` time and
+     `status` in `manifest.json` are updated (the mirror file isn't replaced).
    - **metadata**: same `content_hash`, but the catalogue metadata changed. A change log
      row is added and the file uploaded (no diff: the records are the same).
    - **changed**: different `content_hash`. The previous mirror file is downloaded and the
@@ -164,11 +269,11 @@ For each due table:
 
 A table that fails (download error, duplicate key, unaccepted key change, ...) is logged
 and skipped; the other tables are still checked, and the script exits `1`. The failure is
-recorded in the table's `last_failure` in `manifest.json` (cleared by its next successful
+recorded in the table's `replication.last_failure` in `manifest.json` (cleared by its next successful
 check), and the table is still due on the next run.
 
 Tables removed from `replication.toml` stay in `manifest.json`, marked
-`"replicated": false`: their files are still in the mirror, but no longer updated.
+`"replicated": false` (under `replication`): their files are still in the mirror, but no longer updated.
 
 If the BC Data Catalogue lookup fails, `bcdata.to_parquet` still writes the file, but
 without catalogue metadata. If the mirror file has catalogue metadata and the download
@@ -206,10 +311,12 @@ the other's change log row. The workflow uses a concurrency group for this.
 A folder per table, plus a manifest:
 
     <dest>/manifest.json                            index of the tables, and their last check
+    <dest>/manifest.schema.json                     the manifest's JSON Schema
     <dest>/<table>/<table>.parquet                  latest copy of the table
     <dest>/<table>/changes.parquet                  change log, one row per change
     <dest>/<table>/changes.json                     the change log without the key lists
     <dest>/<table>/changes/<timestamp>.parquet      optional: changed records (keep_change_records only)
+    <dest>/<table>/<table>/<partition>.parquet      a partitioned table's partitions, instead of <table>.parquet
 
 `<table>` is the lowercase table name, eg `whse_fish.pscis_assessment_svw`. `<timestamp>`
 is the run's start time, `YYYYMMDDTHHMMSSZ` (UTC). Every parquet file is zstd compressed
@@ -232,7 +339,7 @@ from the manifest. For example:
 To list the tables and when each last changed:
 
     curl -s https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/manifest.json \
-      | jq -r '.tables | to_entries[] | select(.value.replicated) | "\(.key)  \(.value.changed)"'
+      | jq -r '.tables | to_entries[] | select(.value.replication.replicated) | "\(.key)  \(.value.replication.changed)"'
 
 To query a table with DuckDB, reading straight from the mirror (only the parts of the file
 needed are downloaded):
@@ -249,7 +356,8 @@ installed. Otherwise, download the file first.
 
 ### `<table>.parquet`
 
-The file written by `bcdata.to_parquet`, unmodified: GeoParquet, lowercase column names,
+The file written by `bcdata.to_parquet` (or, for a file source, by `filesource.py` in the
+same format, see below), unmodified: GeoParquet, lowercase column names,
 geometry in `geometry`, in EPSG:3005 (BC Albers). Keys generated from `hash_columns` are not
 added to it. Rows are sorted along a Hilbert curve, in row groups of up to 50,000 rows,
 zstd compressed (level 15), following the
@@ -294,10 +402,32 @@ Its fields include:
 
 See [bcdata's `parquet.py`](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/parquet.py) for the full list and how the hashes are computed.
 
+A file source's file, written by `filesource.py`, has the same `bcdata` key, following
+bcdata's format: the same fields (the BC Data Catalogue ones from the `catalogue`
+option's record, or empty), without the WFS query fields, `bcdata_version` and
+`integer_columns_inferred`, plus the fields below. `source_url` tells the two apart, and
+the GeoParquet `geo` metadata's `creator` names the library that wrote the file
+(`bcdata` or `bc2parquet`).
+
+| Field | |
+|---|---|
+| `source_url` | the zip file |
+| `source_table` | the table's name in the geodatabase |
+| `source_etag`, `source_last_modified` | identify the version of the zip the file was written from |
+| `columns_selected` | the `columns` option, or null for all columns |
+| `column_types` | the `column_types` option, or null |
+| `partition` | a partitioned table's partition (its source table) |
+
+Types are the source's, or those in `column_types`. Its columns are the source's, lowercased, with the geometry (if any) last, as `geometry`,
+without the columns the geodatabase maintains from the geometry (eg `GEOMETRY_Length`,
+`Shape_Area`). A table without a geometry (eg a code table) is plain Parquet, without
+GeoParquet metadata.
+
 ### `manifest.json`
 
-The index of the mirror, also the script's state (it schedules checks from `checked`). One
-entry per table, sorted by name:
+The index of the mirror, also the script's state (it schedules checks from
+`replication.checked`). One entry per table, sorted by name. Each entry describes the
+table and its files, with the script's replication state grouped under `replication`:
 
 ```json
 {
@@ -309,6 +439,7 @@ entry per table, sorted by name:
       "catalogue_url": "https://catalogue.data.gov.bc.ca/dataset/…",
       "license": {"title": "…", "url": "…"},
       "publisher": "…",
+      "source_url": "https://openmaps.gov.bc.ca/geo/pub/wfs",
       "path": "whse_fish.pscis_assessment_svw/whse_fish.pscis_assessment_svw.parquet",
       "size": 4812345,
       "etag": "\"…\"",
@@ -320,43 +451,40 @@ entry per table, sorted by name:
       "schema_hash": "…",
       "content_hash": "…",
       "downloaded": "2026-11-23T09:20:41+00:00",
-      "replicated": true,
-      "status": "unchanged",
-      "checked": "2026-11-30T09:17:00+00:00",
-      "changed": "2026-11-23T09:17:00+00:00"
+      "replication": {
+        "replicated": true,
+        "status": "unchanged",
+        "checked": "2026-11-30T09:17:00+00:00",
+        "changed": "2026-11-23T09:17:00+00:00"
+      }
     }
   }
 }
 ```
 
-| Field | |
-|---|---|
-| `manifest_version` | format version of this file (currently 1). The script refuses to update a manifest of another version |
-| `updated` | when the manifest was last written |
+The format is defined by its JSON Schema,
+[`schemas/manifest.schema.json`](schemas/manifest.schema.json), which describes every
+field. Each run publishes it beside the manifest, as `<dest>/manifest.schema.json`, and
+the tests check every manifest the script writes against it. In short:
 
-Each table's entry:
+- `title`, `catalogue_url`, `license`, `publisher`: from the table's BC Data Catalogue
+  record (null without one)
+- `source_url`: the WFS, or a file source's zip file
+- `path`, `size`, `etag`, `feature_count`, `geometry_types`, `bbox`, `primary_key`,
+  `schema_hash`, `content_hash`, `downloaded`: the mirror file, from its footer and the
+  object store. `bbox` is in EPSG:3005 (BC Albers), not longitude/latitude
+- `changes`: the table's `changes.json`
+- `replication`: the script's state: `replicated`, `status`, `checked`, `changed`,
+  `last_failure`, and for file sources `source_checked`
+- `partitions`: a partitioned table's files. The table's own `path` is their folder
+  (ending `/`), it has no `etag`, and its other file fields are their totals or union
+  (see [Partitioned tables](#partitioned-tables))
 
-| Field | |
-|---|---|
-| `title`, `catalogue_url`, `license`, `publisher` | from the BC Data Catalogue record (`catalogue` in the mirror file's footer); null if the file has none |
-| `path` | the mirror file, relative to the manifest |
-| `size` | the mirror file's size in bytes |
-| `etag` | the mirror file's ETag as the store reports it, quoted as in an HTTP `ETag` header. Compare it with a HEAD request's to tell whether a copy is current without downloading the file. It is not necessarily an MD5 of the file: S3-compatible stores give multipart uploads (files over 5 MB) a different form of ETag |
-| `changes` | the readable change log (`changes.json`), relative to the manifest |
-| `feature_count` | from the mirror file's `bcdata` footer metadata |
-| `geometry_types`, `bbox` | from the mirror file's GeoParquet `geo` metadata. `bbox` is `[xmin, ymin, xmax, ymax]` in EPSG:3005 (BC Albers), not longitude/latitude, and is absent when the table has no geometries |
-| `primary_key`, `schema_hash`, `content_hash`, `downloaded` | from the mirror file's `bcdata` footer metadata |
-| `replicated` | false if the table has been removed from `replication.toml` (its files are kept, but no longer updated) |
-| `status` | result of the last successful check: `unchanged`, `initial`, `metadata` or `changed` |
-| `checked` | time of the last successful check |
-| `changed` | time of the last change (the last change log row) |
-| `last_failure` | `{"time": …, "error": …}` if the last check failed; absent otherwise |
-
-Every field except `replicated`, `status`, `checked`, `changed` and `last_failure` describes
-the mirror file, and changes only when the file is replaced. Each check reads them from the
+Every field outside `replication` describes the mirror file, and changes only when the
+file is replaced. Each check reads them from the
 mirror file itself (its footer and size), so a manifest that missed an upload (a run that
 failed or was cancelled between the two) is corrected by the table's next check. A table that has failed every
-check so far has only `replicated` and `last_failure`.
+check so far has only `replication` (`replicated` and `last_failure`).
 
 The manifest is written after each table's files are uploaded, so for a moment after a
 table changes the manifest still describes the previous file. To be sure which version you
@@ -392,6 +520,7 @@ columns doesn't read them.
 | `rekeyed` | bool | the key changed since the previous row (accepted with `rekey`): keys before and after don't refer to the same records |
 | `ignored_columns` | list\<string\> | `ignore_columns`, plus columns whose type changed in a way that can't be compared |
 | `dropped_null_geometry_previous`, `dropped_null_geometry_current` | int64 | records without geometry left out of a geometry-hashed comparison |
+| `partitions_added`, `partitions_removed`, `partitions_changed` | list\<string\> | partitioned tables: the partitions added, removed, and changed (unless `initial`); null for other tables |
 | `records_file` | string | path of the change records file, relative to the table's folder (`keep_change_records` only) |
 | `bcdata_version`, `fit_changedetector_version` | string | |
 
@@ -503,5 +632,6 @@ postimage. Columns are the current file's, then any found only in the previous f
 Columns whose type changed in a way that can't be compared are written as strings, so
 both files' rows fit one schema. A generated key is included as its column
 (`_bcdata_key` or `_bcdata_hash_key`).
-The file is GeoParquet 2.0 with the native geometry type, like the mirror files, but is not
-spatially sorted and is written as a single row group.
+The file is GeoParquet 2.0 with the native geometry type, like the mirror files (plain
+Parquet for a table without a geometry), but is not spatially sorted and is written as a
+single row group.

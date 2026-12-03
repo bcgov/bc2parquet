@@ -5,11 +5,10 @@ Downloads are faked: each test provides the GeoDataFrame a download returns, wri
 with the "bcdata" footer metadata that bcdata.to_parquet adds.
 """
 
-import importlib.util
+import hashlib
 import io
 import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import duckdb
 import geopandas as gpd
@@ -20,13 +19,10 @@ import pyarrow.parquet as pq
 import pytest
 from shapely.geometry import Point
 
+import replicate
+
 pytest.importorskip("fit_changedetector")
 
-_spec = importlib.util.spec_from_file_location(
-    "replicate", Path(__file__).resolve().parent.parent / "replicate.py"
-)
-replicate = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(replicate)
 
 TABLE = "whse_test.keyed"
 HASHED = "whse_test.hashed"
@@ -62,10 +58,10 @@ class FakeDownload:
         df.to_parquet(out_path)
         meta = pq.read_metadata(out_path).metadata
         table_ = pq.read_table(out_path)
-        content_hash = "sha256:" + str(hash(df.to_json()))
+        content_hash = "sha256:" + hashlib.sha256(df.to_json().encode()).hexdigest()
         bcdata_meta = {
             "content_hash": content_hash,
-            "schema_hash": "sha256:schema",
+            "schema_hash": "sha256:" + "0" * 64,
             "feature_count": len(df),
             "downloaded": self.downloaded,
             "bcdata_version": "test",
@@ -115,7 +111,8 @@ def listed(dest, *parts):
 
 
 def manifest_tables(dest):
-    return dest.read_json("manifest.json")["tables"]
+    """The manifest's entries, with their replication state fields beside the others"""
+    return replicate.read_manifest(dest)["tables"]
 
 
 def changes(dest, table):
@@ -650,7 +647,7 @@ def test_hash_changed_data_unchanged(dest, download):
     t = pq.read_table(io.BytesIO(data))
     meta = pq.read_metadata(io.BytesIO(data)).metadata
     bcdata_meta = json.loads(meta[b"bcdata"])
-    bcdata_meta["content_hash"] = "sha256:other"
+    bcdata_meta["content_hash"] = "sha256:" + "f" * 64
     buf = io.BytesIO()
     pq.write_table(t.replace_schema_metadata({**meta, b"bcdata": json.dumps(bcdata_meta)}), buf)
     obstore.put(dest.store, f"{TABLE}/{TABLE}.parquet", buf.getvalue())
@@ -784,9 +781,15 @@ def test_manifest(dest, download):
     assert entry["license"] == {"title": "OGL-BC"}
     assert entry["geometry_types"] == ["Point"]
     assert entry["bbox"] == [1000001.0, 1000000.0, 1000003.0, 1000000.0]
-    assert entry["replicated"] is True
-    assert entry["status"] == "initial"
-    assert entry["checked"] == entry["changed"] == NOW.isoformat()
+    # the replication state, grouped and last
+    assert list(entry)[-1] == "replication"
+    assert entry["replication"] == {
+        "replicated": True,
+        "status": "initial",
+        "checked": NOW.isoformat(),
+        "changed": NOW.isoformat(),
+    }
+    assert not set(replicate.STATE_FIELDS) & set(entry)
 
 
 def test_manifest_unchanged_keeps_file_fields(dest, download):
@@ -987,6 +990,41 @@ def test_count_duplicates_nulls(tmp_path):
     assert replicate.count_duplicates(path, ["a", "b"]) == 0
     pq.write_table(pyarrow.table({"a": ["x", None, None]}), path)
     assert replicate.count_duplicates(path, ["a"]) == 1
+
+
+def test_manifest_schema():
+    from conftest import check_manifest
+
+    def manifest(entry):
+        return {"manifest_version": 1, "updated": NOW.isoformat(), "tables": {TABLE: entry}}
+
+    # a table whose checks have all failed
+    failed = {"time": NOW.isoformat(), "error": "x"}
+    check_manifest(manifest({"replication": {"replicated": True, "last_failure": failed}}))
+    for bad in (
+        {},  # no replication
+        {"replication": {"replicated": True}, "path": "x"},  # path without the file fields
+        {"replication": {"replicated": True, "status": "gone", "checked": NOW.isoformat()}},
+        {"replication": {"replicated": True}, "status": "unchanged"},  # state not grouped
+    ):
+        with pytest.raises(AssertionError, match="doesn't match its schema"):
+            check_manifest(manifest(bad))
+
+
+def test_manifest_schema_published(dest, download):
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    assert dest.read_bytes("manifest.schema.json") == replicate.MANIFEST_SCHEMA_PATH.read_bytes()
+
+
+def test_manifest_written_is_checked(dest, download):
+    # the conftest fixture checks every manifest the script writes
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    manifest = dest.read_json("manifest.json")
+    manifest["tables"][TABLE]["unexpected"] = 1
+    with pytest.raises(AssertionError, match="unexpected"):
+        dest.write_json(manifest, "manifest.json")
 
 
 def test_empty_change_log(dest, download, tmp_path):

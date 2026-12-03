@@ -43,10 +43,12 @@ With --validate, the script checks replication.toml against the live WFS instead
 """
 
 import argparse
+import hashlib
 import io
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import tomllib
@@ -64,6 +66,8 @@ import pyarrow
 import pyarrow.parquet as pq
 import shapely
 from bcdata.parquet import ZSTD_LEVEL, DownloadCheckError
+
+import filesource
 
 try:
     import obstore
@@ -83,18 +87,22 @@ DEST_ENV = "BCDATA_REPLICATION_DEST"
 PARQUET_COMPRESSION = {"compression": "zstd", "compression_level": ZSTD_LEVEL}
 
 MANIFEST = "manifest.json"
+# the manifest's JSON Schema, published beside it
+MANIFEST_SCHEMA = "manifest.schema.json"
+MANIFEST_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / MANIFEST_SCHEMA
 MANIFEST_VERSION = 1
 
 # Content-Type of uploaded files, by extension (object stores default to
 # application/octet-stream, which browsers download rather than display)
 CONTENT_TYPES = {".json": "application/json", ".parquet": "application/vnd.apache.parquet"}
-# order of a table's fields in the manifest: what it is, its mirror file, then its
-# replication status
+# order of a table's fields in the manifest: what it is, its mirror file, its
+# replication state, then a partitioned table's partitions
 MANIFEST_FIELDS = (
     "title",
     "catalogue_url",
     "license",
     "publisher",
+    "source_url",
     "path",
     "size",
     "etag",
@@ -106,11 +114,19 @@ MANIFEST_FIELDS = (
     "schema_hash",
     "content_hash",
     "downloaded",
+    "replication",
+    "partitions",  # partitioned tables
+)
+# a table's replication state, under "replication" in the manifest (other fields
+# describe the table and its files). The script works on entries with these fields
+# beside the others: read_manifest and write_manifest move them
+STATE_FIELDS = (
     "replicated",
     "status",
     "checked",
     "changed",
     "last_failure",
+    "source_checked",  # file sources
 )
 
 # --validate: distinct from the exit code of an unhandled exception (1), so CI can
@@ -134,6 +150,25 @@ FIELDS = {
     "ignore_columns",
     "allow_duplicates",
     "rekey",
+    # file sources (see filesource.py)
+    "source",
+    "source_table",
+    "source_password",
+    "primary_key",
+    "columns",
+    "column_types",
+    "partition_tables",
+    "catalogue",
+}
+# fields that only file sources have
+SOURCE_FIELDS = {
+    "catalogue",
+    "source_table",
+    "source_password",
+    "primary_key",
+    "columns",
+    "column_types",
+    "partition_tables",
 }
 GEOMETRY_COLUMN = "geometry"
 # names of the generated key column, in the diff and change records only: the values
@@ -158,6 +193,10 @@ class DuplicateKeyError(ValueError):
 
 class RekeyError(ValueError):
     """A table's key changed since its last change log row, and rekey is not set"""
+
+
+class PartialUploadError(RuntimeError):
+    pass
 
 
 class CatalogueMissingError(RuntimeError):
@@ -220,18 +259,24 @@ def load_config(text=None, table_metadata=None):
         for flag in ("keep_change_records", "rekey"):
             if not isinstance(fields.get(flag, False), bool):
                 raise ConfigError(f"{table}: {flag} must be true or false")
-        primary_key = table_metadata.get(table, {}).get("primary_key")
+        if "source" in fields:
+            primary_key = _check_source_fields(table, fields)
+        else:
+            other = sorted(SOURCE_FIELDS & set(fields))
+            if other:
+                raise ConfigError(f"{table}: {other} apply only to file sources (with source)")
+            primary_key = table_metadata.get(table, {}).get("primary_key")
+        where = "here" if "source" in fields else "in table_metadata.toml"
         hash_columns = fields.get("hash_columns")
         if hash_columns is not None:
             if primary_key:
                 raise ConfigError(
-                    f"{table}: has primary_key {primary_key} in table_metadata.toml, "
-                    "remove hash_columns"
+                    f"{table}: has primary_key {primary_key} {where}, remove hash_columns"
                 )
             _check_columns(table, "hash_columns", hash_columns)
         elif not primary_key:
             raise ConfigError(
-                f"{table}: no primary_key in table_metadata.toml, add hash_columns "
+                f"{table}: no primary_key {where}, add hash_columns "
                 "to generate a key for change detection"
             )
         ignore_columns = fields.get("ignore_columns")
@@ -252,7 +297,85 @@ def load_config(text=None, table_metadata=None):
             if hash_columns is None:
                 # a duplicated primary key already fails the download
                 raise ConfigError(f"{table}: allow_duplicates applies only with hash_columns")
+        selected = fields.get("columns")
+        if selected is not None:
+            needed = [primary_key] if primary_key else []
+            needed += [c for c in (hash_columns or []) + (ignore_columns or []) if c != "geometry"]
+            missing = [c for c in needed if c not in selected]
+            if missing:
+                raise ConfigError(f"{table}: columns must include {missing}")
+    # tables sharing a source are checked together, from one download
+    schedules = {}
+    for table, fields in tables.items():
+        if "source" in fields:
+            schedules.setdefault(fields["source"], {})[table] = fields["schedule"]
+    for source, by_table in schedules.items():
+        if len(set(by_table.values())) > 1:
+            raise ConfigError(f"tables with source {source} must share a schedule: {by_table}")
     return tables
+
+
+def _check_source_fields(table, fields):
+    """Check a file source's fields, returning its primary key (or None)"""
+    source = fields["source"]
+    if not isinstance(source, str) or not source.startswith(
+        ("https://", "http://", "/", "file://")
+    ):
+        raise ConfigError(f"{table}: source must be a URL or an absolute path to a zip file")
+    for name in ("source_table", "source_password", "primary_key", "catalogue"):
+        value = fields.get(name)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ConfigError(f"{table}: {name} must be a string")
+    for name in ("primary_key", "catalogue"):
+        value = fields.get(name)
+        if value is not None and value != value.lower():
+            raise ConfigError(f"{table}: {name} must be lowercase")
+    primary_key = fields.get("primary_key")
+    if "columns" in fields:
+        _check_columns(table, "columns", fields["columns"])
+        if GEOMETRY_COLUMN in fields["columns"]:
+            raise ConfigError(f"{table}: columns lists attributes only, not the geometry")
+    column_types = fields.get("column_types")
+    if column_types is not None:
+        if not isinstance(column_types, dict) or not column_types:
+            raise ConfigError(f'{table}: column_types must be a table, eg {{ id = "int32" }}')
+        for column, type_name in column_types.items():
+            if column != column.lower() or column == GEOMETRY_COLUMN:
+                raise ConfigError(
+                    f"{table}: column_types: {column!r} must be a lowercase attribute"
+                )
+            if not isinstance(type_name, str):
+                raise ConfigError(f"{table}: column_types: {column} must be a type name")
+            try:
+                filesource.arrow_type(type_name)
+            except ValueError as e:
+                raise ConfigError(f"{table}: column_types: {column}: {e}") from e
+            if "columns" in fields and column not in fields["columns"]:
+                raise ConfigError(f"{table}: column_types: {column} is not in columns")
+    pattern = fields.get("partition_tables")
+    if pattern is not None:
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise ConfigError(f"{table}: partition_tables must be a regular expression")
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            raise ConfigError(f"{table}: partition_tables: {e}") from e
+        if "source_table" in fields:
+            raise ConfigError(f"{table}: give partition_tables or source_table, not both")
+    return primary_key
+
+
+def source_table(table, fields):
+    """The table's name in its file source: source_table, or the table's own name
+    (without any schema) - matched case-insensitively"""
+    return fields.get("source_table") or table.split(".")[-1]
+
+
+def partition_names(fields, source_tables):
+    """The source tables that are a partitioned table's partitions (partition_tables
+    matches the whole name, case-sensitively), sorted"""
+    pattern = re.compile(fields["partition_tables"])
+    return sorted(t for t in source_tables if pattern.fullmatch(t))
 
 
 def key_config(table, fields, table_metadata=None):
@@ -268,6 +391,8 @@ def key_config(table, fields, table_metadata=None):
             ignore_columns,
             fields.get("allow_duplicates", False),
         )
+    if "source" in fields:
+        return KeyConfig(fields["primary_key"], None, ignore_columns)
     return KeyConfig(table_metadata[table]["primary_key"], None, ignore_columns)
 
 
@@ -283,12 +408,15 @@ def find_config_problems(text=None, table_metadata=None, wfs=None):
         config = load_config(text, table_metadata)
     except ConfigError as e:
         return [("replication.toml", str(e))]
+    problems = find_source_problems(config)
+    wfs_tables = {t: f for t, f in config.items() if "source" not in f}
+    if not wfs_tables:
+        return problems
     wfs = wfs or bcdata.wfs.BCWFS()
     available = {t.lower() for t in wfs.list_tables()}
     # _get_schemas describes many tables per request, rather than one request per table
-    schemas = wfs._get_schemas(sorted(t.upper() for t in config if t in available))
-    problems = []
-    for table, fields in sorted(config.items()):
+    schemas = wfs._get_schemas(sorted(t.upper() for t in wfs_tables if t in available))
+    for table, fields in sorted(wfs_tables.items()):
         if table not in available:
             problems.append((table, "table not available via WFS"))
             continue
@@ -299,6 +427,69 @@ def find_config_problems(text=None, table_metadata=None, wfs=None):
             for column in fields.get(name, []):
                 if column not in columns:
                     problems.append((table, f"{name} `{column}` not found in table"))
+    return problems
+
+
+def find_source_problems(config):
+    """Check the file sources' tables and columns, reading each source in place (only
+    its directory and table definitions are downloaded). Encrypted sources are only
+    checked to exist (their tables can't be read without extracting them)"""
+    problems = []
+    by_source = {}
+    for table, fields in config.items():
+        if "source" in fields:
+            by_source.setdefault(fields["source"], []).append(table)
+    for source, tables in sorted(by_source.items()):
+        try:
+            path = filesource.remote_gdal_path(source)
+            encrypted = filesource.is_encrypted(source)
+        except Exception as e:  # noqa: BLE001 - reported as a problem with each table
+            for table in tables:
+                problems.append((table, f"source {source} can't be read: {e}"))
+            continue
+        if encrypted:
+            continue
+        for table in sorted(tables):
+            fields = config[table]
+            name = source_table(table, fields)
+            if "partition_tables" in fields:
+                # every partition has the same columns: check the first
+                try:
+                    names = partition_names(fields, filesource.list_tables(path))
+                except Exception as e:  # noqa: BLE001
+                    problems.append((table, f"source {source} can't be read: {e}"))
+                    continue
+                if not names:
+                    problems.append(
+                        (table, f"no tables in {source} match `{fields['partition_tables']}`")
+                    )
+                    continue
+                name = names[0]
+            try:
+                columns, spatial = filesource.table_columns(path, name)
+            except Exception as e:  # noqa: BLE001
+                problems.append((table, f"table not found in {source}: {e}"))
+                continue
+            if spatial:
+                columns = {**columns, GEOMETRY_COLUMN: GEOMETRY_COLUMN}
+            names = [*fields.get("columns", []), *filter(None, [fields.get("primary_key")])]
+            for name in ("hash_columns", "ignore_columns"):
+                names += fields.get(name, [])
+            names += list(fields.get("column_types", {}))
+            for column in dict.fromkeys(names):
+                if column not in columns:
+                    problems.append((table, f"column `{column}` not found in {source}"))
+    for table, fields in sorted(config.items()):
+        name = fields.get("catalogue")
+        if name is None:
+            continue
+        try:
+            definition = bcdata.bcdc.get_table_definition(name.upper())
+        except Exception as e:  # noqa: BLE001
+            problems.append((table, f"catalogue `{name}`: {e}"))
+            continue
+        if not definition.get("catalogue"):
+            problems.append((table, f"catalogue `{name}`: no BC Data Catalogue record"))
     return problems
 
 
@@ -371,6 +562,11 @@ class Destination:
         footer = bytes(obstore.get_range(self.store, key, start=size - 8 - length, end=size - 8))
         return pq.read_metadata(io.BytesIO(b"PAR1" + footer + tail)), head
 
+    def list(self, *parts):
+        """[obstore ObjectMeta (path, size, e_tag, ...)] of the objects under a folder"""
+        prefix = self.key(*parts) + "/"
+        return [meta for chunk in obstore.list(self.store, prefix) for meta in chunk]
+
     def read_bcdata_metadata(self, *parts):
         """bcdata footer metadata of a parquet file, or None if there is no file"""
         found = self.read_footer(*parts)
@@ -413,46 +609,21 @@ class Destination:
 
 
 def read_bcdata_metadata(source):
-    """The "bcdata" footer metadata written by bcdata.to_parquet. source: a path, a
-    file-like object, or a pyarrow FileMetaData"""
+    """The "bcdata" footer metadata describing a mirror file (written by
+    bcdata.to_parquet, or filesource.to_parquet). source: a path, a file-like
+    object, or a pyarrow FileMetaData"""
     if not isinstance(source, pq.FileMetaData):
         source = pq.read_metadata(source)
-    metadata = source.metadata or {}
-    if b"bcdata" not in metadata:
+    raw = (source.metadata or {}).get(b"bcdata")
+    if raw is None:
         raise ValueError("parquet file has no bcdata metadata")
-    return json.loads(metadata[b"bcdata"])
+    return json.loads(raw)
 
 
 # ---------------------------------------------------------------------------
 # change records files: GeoParquet 2.0, the geometry encoded as bcdata.to_parquet
 # encodes it (native Parquet GEOMETRY type, CRS as PROJJSON, "geo" metadata)
 # ---------------------------------------------------------------------------
-
-GEOPARQUET_VERSION = "2.0.0"
-
-# shapely type id -> GeoParquet geometry_types name
-GEOMETRY_TYPE_NAMES = {
-    0: "Point",
-    1: "LineString",
-    2: "LineString",  # LinearRing
-    3: "Polygon",
-    4: "MultiPoint",
-    5: "MultiLineString",
-    6: "MultiPolygon",
-    7: "GeometryCollection",
-}
-
-
-def _geometry_summary(geoms):
-    """(GeoParquet geometry type names, bounds) of the present, non-empty geometries"""
-    present = ~(shapely.is_missing(geoms) | shapely.is_empty(geoms))
-    if not present.any():
-        return [], None
-    g = geoms[present]
-    type_ids = shapely.get_type_id(g).tolist()
-    has_z = shapely.has_z(g).tolist()
-    types = {GEOMETRY_TYPE_NAMES[t] + (" Z" if z else "") for t, z in set(zip(type_ids, has_z))}
-    return sorted(types), [float(v) for v in shapely.total_bounds(g)]
 
 
 def write_geodataframe(gdf, path):
@@ -462,7 +633,11 @@ def write_geodataframe(gdf, path):
     if gdf.crs is None:
         raise ValueError("GeoDataFrame has no CRS")
     geoms = numpy.asarray(gdf.geometry, dtype=object)
-    geometry_types, bbox = _geometry_summary(geoms)
+    present = ~(shapely.is_missing(geoms) | shapely.is_empty(geoms))
+    types, bbox = filesource.geometry_summary(geoms, present)
+    geometry_types = sorted(types)
+    if bbox is not None:
+        bbox = [float(v) for v in bbox]
     crs_json = gdf.crs.to_json_dict()
     geom_type = ga.wkb().with_crs(json.dumps(crs_json))
     wkb = pyarrow.array(shapely.to_wkb(geoms).tolist(), type=pyarrow.binary())
@@ -470,7 +645,11 @@ def write_geodataframe(gdf, path):
     # bbox is optional, but must have 4 (or 6) values: left out when there are no geometries
     if bbox is not None:
         column["bbox"] = bbox
-    geo = {"version": GEOPARQUET_VERSION, "primary_column": name, "columns": {name: column}}
+    geo = {
+        "version": filesource.GEOPARQUET_VERSION,
+        "primary_column": name,
+        "columns": {name: column},
+    }
     # dropping the geometry column leaves a plain pandas DataFrame
     table = pyarrow.Table.from_pandas(gdf.drop(columns=name), preserve_index=False)
     table = table.add_column(
@@ -482,6 +661,16 @@ def write_geodataframe(gdf, path):
     pq.write_table(
         table.replace_schema_metadata({"geo": json.dumps(geo)}), path, **PARQUET_COMPRESSION
     )
+
+
+def write_records(changes, path):
+    """Write changed records: GeoParquet 2.0 like the mirror files, or plain Parquet
+    for a table without a geometry"""
+    if isinstance(changes, geopandas.GeoDataFrame):
+        write_geodataframe(changes, path)
+        return
+    table = pyarrow.Table.from_pandas(changes, preserve_index=False)
+    pq.write_table(table.replace_schema_metadata(None), path, **PARQUET_COMPRESSION)
 
 
 def mirror_parts(table):
@@ -519,14 +708,29 @@ def schema_changes(path_a, path_b):
     }
 
 
+def is_spatial(path):
+    """Whether a mirror file has a geometry (GeoParquet "geo" metadata)"""
+    return b"geo" in (pq.read_metadata(path).metadata or {})
+
+
 def read_snapshot(path):
     """Read a mirror file for fit_changedetector.
 
     Integer columns are read as pandas nullable integers (geopandas would read an
     integer column with nulls as float64, so its type would depend on whether the
-    download had nulls), and string columns as the "string" dtype.
+    download had nulls), and string columns as the "string" dtype. A table without
+    a geometry (eg a code table) gets an empty one, as fit_changedetector compares
+    GeoDataFrames.
     """
-    df = geopandas.read_parquet(path)
+    if is_spatial(path):
+        df = geopandas.read_parquet(path)
+    else:
+        df = pandas.read_parquet(path)
+        df = geopandas.GeoDataFrame(
+            df,
+            geometry=geopandas.GeoSeries([None] * len(df), index=df.index),
+            crs=f"EPSG:{filesource.SRID}",
+        )
     for f in pq.read_schema(path):
         if pyarrow.types.is_integer(f.type):
             df[f.name] = df[f.name].astype("Int64")
@@ -558,7 +762,8 @@ def harmonize_types(df_a, df_b):
 
 
 def count_duplicates(path, hash_columns):
-    """Number of records whose hash_columns values repeat an earlier record's.
+    """Number of records whose hash_columns values repeat an earlier record's, in a
+    file or a list of files (read as one table).
 
     A quick check of every download (fit_changedetector only hashes when a file has
     changed). Values are compared as stored, so geometries that differ by less than
@@ -572,7 +777,7 @@ def count_duplicates(path, hash_columns):
         return con.sql(
             f"SELECT (SELECT count(*) FROM read_parquet($1)) - "
             f"(SELECT count(*) FROM (SELECT DISTINCT {columns} FROM read_parquet($1)))",
-            params=[str(path)],
+            params=[[str(p) for p in path] if isinstance(path, list) else str(path)],
         ).fetchall()[0][0]
 
 
@@ -759,6 +964,7 @@ def diff_files(path_a, path_b, keys, timestamp=None, records=True):
         ]
         parts = [p for p in parts if len(p)]
     if parts:
+        spatial = is_spatial(path_a) or is_spatial(path_b)
         # current columns first, then any only in the previous file
         columns = list(
             dict.fromkeys([*df_b.columns, *df_a.columns, "_change_type", "_commit_timestamp"])
@@ -775,6 +981,8 @@ def diff_files(path_a, path_b, keys, timestamp=None, records=True):
             .sort_values(["_group", key, "_image"], kind="stable")
             .drop(columns=["_group", "_image"])
         )
+        if not spatial:  # the empty geometry read_snapshot added
+            changes = pandas.DataFrame(changes.drop(columns=GEOMETRY_COLUMN))
 
     # records (not rows): an updated record is counted once. Generated keys are
     # fit_changedetector hashes of hash_columns
@@ -853,6 +1061,11 @@ def change_log_schema(key_type):
             ("ignored_columns", strings),
             ("dropped_null_geometry_previous", count),
             ("dropped_null_geometry_current", count),
+            # partitioned tables: partitions added, removed, and changed (with
+            # records inserted, deleted or updated). Null for other tables
+            ("partitions_added", strings),
+            ("partitions_removed", strings),
+            ("partitions_changed", strings),
             # path of the changed records, relative to the table's folder
             # (keep_change_records only)
             ("records_file", string),
@@ -961,14 +1174,18 @@ def check_key(table, keys, change_log, rekey):
 LAST_CHANGE_KEY = b"last_change"
 
 
-def write_change_log(log_table, local_path):
-    """Write a change log, recording its last row's mirror file in the footer"""
+def write_change_log(log_table, local_path, partitions=None):
+    """Write a change log, recording its last row's mirror file in the footer (for a
+    partitioned table: partitions, {partition: content_hash, or None if removed} of
+    the partitions the row changed)"""
     last = log_table.slice(log_table.num_rows - 1).to_pylist()[0] if log_table.num_rows else {}
     last_change = {
         "content_hash": last.get("current_content_hash"),
         "downloaded": last.get("current_downloaded"),
         "records_file": last.get("records_file"),
     }
+    if partitions is not None:
+        last_change["partitions"] = partitions
     pq.write_table(
         log_table.replace_schema_metadata({LAST_CHANGE_KEY: json.dumps(last_change)}),
         local_path,
@@ -994,7 +1211,7 @@ def is_published(change, mirror_meta):
     )
 
 
-def append_change_log(change_log, row, schema, local_path):
+def append_change_log(change_log, row, schema, local_path, partitions=None):
     """Write the change log (or None) with a row added, to local_path.
 
     The log is uploaded by the caller (S3 has no append, so each change rewrites
@@ -1014,7 +1231,7 @@ def append_change_log(change_log, row, schema, local_path):
                 [_keys_as_strings(change_log), _keys_as_strings(log_table)],
                 promote_options="permissive",
             )
-    write_change_log(log_table, local_path)
+    write_change_log(log_table, local_path, partitions)
     return log_table
 
 
@@ -1036,25 +1253,126 @@ def change_summary(table, log_table):
     return {"table": table, "changes": changes}
 
 
+class Download:
+    """Downloads the configured tables: WFS tables with bcdata.to_parquet, file
+    sources with filesource.to_parquet (each source downloaded once while its tables
+    are checked, to workdir)"""
+
+    def __init__(self, config, workdir):
+        self.config = config
+        self.sources = filesource.Sources(workdir)
+        self.source_info = {}  # {source: source_info}, from one request per run
+        self.definitions = {}  # {catalogue: table definition}, one lookup per run
+
+    def __call__(self, table, out_path, partition=None):
+        """Write the table (or one partition of a partitioned table: its source
+        table's name) to out_path"""
+        fields = self.config[table]
+        if "source" not in fields:
+            return bcdata.to_parquet(table, out_path=out_path)
+        path, info = self.sources.open(fields["source"], fields.get("source_password"))
+        provenance = self._provenance(fields, info)
+        if partition is not None:
+            provenance["partition"] = partition
+        return filesource.to_parquet(
+            path,
+            partition or source_table(table, fields),
+            out_path,
+            name=table,
+            provenance=provenance,
+            primary_key=fields.get("primary_key"),
+            columns=fields.get("columns"),
+            column_types=fields.get("column_types"),
+            # a partitioned table's record is in the manifest only
+            table_definition=None if partition else self.table_definition(table),
+        )
+
+    @staticmethod
+    def _provenance(fields, info):
+        return {
+            "source_url": fields["source"],
+            "source_etag": info.get("etag"),
+            "source_last_modified": info.get("last_modified"),
+        }
+
+    def table_definition(self, table):
+        """The BC Data Catalogue record (bcdata's table definition) of the table's
+        catalogue option, or None (no option, or the lookup failed)"""
+        name = self.config[table].get("catalogue")
+        if name is None:
+            return None
+        if name not in self.definitions:
+            try:
+                self.definitions[name] = bcdata.bcdc.get_table_definition(name.upper())
+            except Exception as e:  # noqa: BLE001 - nice to have, as in bcdata
+                log.warning(f"{table}: no BC Data Catalogue record for {name}: {e}")
+                self.definitions[name] = None
+        return self.definitions[name]
+
+    def partitions(self, table):
+        """Names of a partitioned table's partitions in its source (downloaded)"""
+        fields = self.config[table]
+        path, _ = self.sources.open(fields["source"], fields.get("source_password"))
+        return partition_names(fields, filesource.list_tables(path))
+
+    def source_state(self, table):
+        """A file source's ETag and the table's options, as its manifest entry's
+        source_checked records them (None for a WFS table). The downloaded source's
+        ETag, or else one from a HEAD request"""
+        fields = self.config[table]
+        source = fields.get("source")
+        if source is None:
+            return None
+        current = self.sources.current
+        if current and current[0] == source:
+            info = current[3]
+        else:
+            if source not in self.source_info:
+                self.source_info[source] = filesource.source_info(source)
+            info = self.source_info[source]
+        return {
+            "source_etag": info.get("etag"),
+            "options": {k: fields.get(k) for k in SOURCE_OPTIONS},
+        }
+
+    def close(self):
+        self.sources.close()
+
+
+# the options a file source's files are written with: a change to one rewrites them
+SOURCE_OPTIONS = (
+    "source_table",
+    "partition_tables",
+    "primary_key",
+    "columns",
+    "column_types",
+    "catalogue",
+)
+
+
+def source_unchanged(dest, table, download):
+    """Whether a file source's ETag and the table's options are those its last check
+    recorded (the manifest's source_checked), so it needn't be downloaded"""
+    source_state = getattr(download, "source_state", None)
+    state = source_state(table) if source_state else None
+    if not state or not state["source_etag"]:
+        return False
+    return read_manifest(dest)["tables"].get(table, {}).get("source_checked") == state
+
+
+def run_order(config, tables):
+    """Tables in the order to check them: grouped by file source (so each source is
+    downloaded once), WFS tables first, then by name"""
+    return sorted(tables, key=lambda t: (config[t].get("source", ""), t))
+
+
 def replicate_table(dest, table, fields, now, download=None, table_metadata=None):
     """Check one table and update the mirror, returning its new manifest fields"""
     download = download or bcdata.to_parquet
     keys = key_config(table, fields, table_metadata)
-    timestamp = now.strftime("%Y%m%dT%H%M%SZ")
+    if "partition_tables" in fields:
+        return replicate_partitioned(dest, table, fields, now, download, keys)
     with tempfile.TemporaryDirectory(prefix="bcdata_replicate_") as tmpdir:
-        new_path = os.path.join(tmpdir, "current.parquet")
-        download(table, out_path=new_path)
-        new_meta = read_bcdata_metadata(new_path)
-        # check every download, not only changed ones, so a key that stops being
-        # unique is reported the first time it happens
-        if keys.hash_columns and not keys.allow_duplicates:
-            n_duplicates = count_duplicates(new_path, keys.hash_columns)
-            if n_duplicates:
-                raise DuplicateKeyError(
-                    f"{table}: {n_duplicates} records repeat the hash_columns values of "
-                    "another record. Add columns to hash_columns, or set "
-                    "allow_duplicates = true"
-                )
         mirror = dest.read_footer(*mirror_parts(table))
         previous_meta = read_bcdata_metadata(mirror[0]) if mirror else None
         entry = {"checked": now.isoformat(timespec="seconds")}
@@ -1074,14 +1392,34 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
 
         def save_trimmed_log():
             # the log without the dropped row, when no row is added to it
-            if not trimmed:
-                return
-            log_local = os.path.join(tmpdir, "change_log.parquet")
-            write_change_log(change_log, log_local)
-            dest.upload(log_local, *change_log_parts(table))
-            summary = change_summary(table, change_log)
-            dest.write_json(summary, *change_summary_parts(table), sort_keys=False)
-            delete_records_file(dest, table, dropped)
+            if trimmed:
+                upload_change_log(dest, table, change_log, tmpdir)
+                delete_records_file(dest, table, dropped)
+
+        if previous_meta and not trimmed and source_unchanged(dest, table, download):
+            log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
+            entry["status"] = "unchanged"
+            return entry
+
+        new_path = os.path.join(tmpdir, "current.parquet")
+        download(table, out_path=new_path)
+        new_meta = read_bcdata_metadata(new_path)
+        # a configured catalogue whose lookup failed isn't recorded as checked, so
+        # the next run downloads again and retries it
+        if "source" in fields and not (
+            "catalogue" in fields and download.table_definition(table) is None
+        ):
+            entry["source_checked"] = download.source_state(table)
+        # check every download, not only changed ones, so a key that stops being
+        # unique is reported the first time it happens
+        if keys.hash_columns and not keys.allow_duplicates:
+            n_duplicates = count_duplicates(new_path, keys.hash_columns)
+            if n_duplicates:
+                raise DuplicateKeyError(
+                    f"{table}: {n_duplicates} records repeat the hash_columns values of "
+                    "another record. Add columns to hash_columns, or set "
+                    "allow_duplicates = true"
+                )
 
         same_content = bool(previous_meta) and (
             previous_meta["content_hash"] == new_meta["content_hash"]
@@ -1116,19 +1454,7 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             )
         rekeyed = check_key(table, keys, change_log, fields.get("rekey", False))
 
-        row = {
-            "_commit_timestamp": now,
-            "rekeyed": rekeyed,
-            "key_column": keys.column,
-            "key_generated": bool(keys.hash_columns),
-            "hash_columns": keys.hash_columns,
-            "allow_duplicates": keys.allow_duplicates,
-            "metadata_changed": changed_metadata,
-            "bcdata_version": bcdata.__version__,
-        }
-        for prefix, meta in (("previous", previous_meta), ("current", new_meta)):
-            for k in ("content_hash", "schema_hash", "feature_count", "downloaded"):
-                row[f"{prefix}_{k}"] = (meta or {}).get(k)
+        row = change_row(now, keys, rekeyed, previous_meta, new_meta, changed_metadata)
         changes = None
         if previous_meta is None:
             log.info(f"{table}: initial load ({new_meta['feature_count']} features)")
@@ -1161,26 +1487,9 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             counts = {k: summary[k] for k in ("inserted", "deleted", "updated", "duplicates")}
             log.info(f"{table}: changed {counts}")
 
-        # write everything locally before uploading anything, so a failure doesn't
-        # leave a records file the log doesn't list. Then upload the records file,
-        # the log, and the mirror file last, so every uploaded mirror file has a
-        # change log row
-        records_local = records_parts = None
-        if changes is not None:
-            row["records_file"] = f"changes/{timestamp}.parquet"
-            records_parts = (table, "changes", f"{timestamp}.parquet")
-            records_local = os.path.join(tmpdir, "records.parquet")
-            # GeoParquet 2.0, like the mirror files
-            write_geodataframe(changes, records_local)
-        log_local = os.path.join(tmpdir, "change_log.parquet")
-        schema = change_log_schema(key_type(new_path, keys))
-        log_table = append_change_log(change_log, row, schema, log_local)
-        summary = change_summary(table, log_table)
-        if records_local:
-            dest.upload(records_local, *records_parts)
-        dest.upload(log_local, *change_log_parts(table))
-        dest.write_json(summary, *change_summary_parts(table), sort_keys=False)
+        log_change(dest, table, tmpdir, change_log, row, changes, key_type(new_path, keys))
         delete_records_file(dest, table, dropped)
+        # the mirror file last, so every uploaded mirror file has a change log row
         uploaded = dest.upload(new_path, *mirror_parts(table))
         entry.update(describe_file(table, pq.read_metadata(new_path)))
         # the object's size and ETag (as a HEAD request returns it), so readers can
@@ -1190,6 +1499,54 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
         entry["status"] = row["kind"]
         entry["changed"] = now.isoformat(timespec="seconds")
         return entry
+
+
+def change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed):
+    """A change log row's fields describing the check, its key and the two versions"""
+    row = {
+        "_commit_timestamp": now,
+        "rekeyed": rekeyed,
+        "key_column": keys.column,
+        "key_generated": bool(keys.hash_columns),
+        "hash_columns": keys.hash_columns,
+        "allow_duplicates": keys.allow_duplicates,
+        "metadata_changed": metadata_changed,
+        "bcdata_version": bcdata.__version__,
+    }
+    for prefix, meta in (("previous", previous_meta), ("current", new_meta)):
+        for k in ("content_hash", "schema_hash", "feature_count", "downloaded"):
+            row[f"{prefix}_{k}"] = (meta or {}).get(k)
+    return row
+
+
+def log_change(dest, table, tmpdir, change_log, row, changes, key_type, partitions=None):
+    """Add row to the change log (None: a new log) and upload, in order: the change
+    records file (if changes isn't None), the log, and changes.json. Callers upload
+    the mirror file(s) after this.
+
+    Everything is written locally first, so a failure doesn't leave a records file
+    the log doesn't list. partitions: see write_change_log.
+    """
+    records_local = None
+    if changes is not None:
+        row["records_file"] = f"changes/{row['_commit_timestamp']:%Y%m%dT%H%M%SZ}.parquet"
+        records_local = os.path.join(tmpdir, "records.parquet")
+        write_records(changes, records_local)
+    log_local = os.path.join(tmpdir, "change_log.parquet")
+    schema = change_log_schema(key_type)
+    log_table = append_change_log(change_log, row, schema, log_local, partitions)
+    if records_local:
+        dest.upload(records_local, table, *row["records_file"].split("/"))
+    dest.upload(log_local, *change_log_parts(table))
+    dest.write_json(change_summary(table, log_table), *change_summary_parts(table), sort_keys=False)
+
+
+def upload_change_log(dest, table, log_table, tmpdir):
+    """Write and upload a change log as it is (no row added), and its changes.json"""
+    log_local = os.path.join(tmpdir, "change_log.parquet")
+    write_change_log(log_table, log_local)
+    dest.upload(log_local, *change_log_parts(table))
+    dest.write_json(change_summary(table, log_table), *change_summary_parts(table), sort_keys=False)
 
 
 def drop_last_change(dest, table, tmpdir):
@@ -1231,11 +1588,9 @@ def describe_file(table, footer):
         "content_hash": meta["content_hash"],
         "downloaded": meta.get("downloaded"),
     }
-    catalogue = meta.get("catalogue") or {}
-    fields["title"] = catalogue.get("title")
-    fields["catalogue_url"] = catalogue.get("url")
-    fields["license"] = catalogue.get("license")
-    fields["publisher"] = catalogue.get("publisher")
+    fields.update(catalogue_fields(meta.get("catalogue")))
+    # the WFS, or the file source
+    fields["source_url"] = meta.get("source_url")
     geo = json.loads((footer.metadata or {}).get(b"geo", b"null"))
     if geo:
         column = geo["columns"][geo["primary_column"]]
@@ -1244,8 +1599,385 @@ def describe_file(table, footer):
     return fields
 
 
+# ---------------------------------------------------------------------------
+# partitioned tables
+# ---------------------------------------------------------------------------
+
+
+def partition_parts(table, partition=None):
+    """Path of a partitioned table's folder of partitions, or of one partition"""
+    if partition is None:
+        return (table, table)
+    return (table, table, f"{partition}.parquet")
+
+
+def _geo_column(footer):
+    geo = json.loads((footer.metadata or {}).get(b"geo", b"null"))
+    return geo["columns"][geo["primary_column"]] if geo else None
+
+
+def describe_partition(table, partition, footer, size, etag):
+    """Manifest fields of one partition, from its footer (FileMetaData)"""
+    meta = read_bcdata_metadata(footer)
+    fields = {
+        "path": "/".join(partition_parts(table, partition)),
+        "size": size,
+        "etag": etag,
+        "feature_count": meta["feature_count"],
+        "schema_hash": meta.get("schema_hash"),
+        "content_hash": meta["content_hash"],
+        "downloaded": meta.get("downloaded"),
+    }
+    column = _geo_column(footer)
+    if column:
+        fields["geometry_types"] = column.get("geometry_types")
+        fields["bbox"] = column.get("bbox")
+    return fields
+
+
+def mirror_partitions(dest, table):
+    """{partition: manifest fields} of a partitioned table's files in the
+    destination, from their footers"""
+    found = {}
+    prefix = dest.key(*partition_parts(table)) + "/"
+    for meta in dest.list(*partition_parts(table)):
+        name = meta["path"].removeprefix(prefix)
+        if "/" in name or not name.endswith(".parquet"):
+            continue
+        partition = name.removesuffix(".parquet")
+        footer, head = dest.read_footer(*partition_parts(table, partition))
+        found[partition] = describe_partition(
+            table, partition, footer, head["size"], head.get("e_tag")
+        )
+    return dict(sorted(found.items()))
+
+
+def partitioned_content_hash(partitions):
+    """A partitioned table's content_hash: the hash of its partitions' names and
+    content_hashes"""
+    hashes = sorted((name, p["content_hash"]) for name, p in partitions.items())
+    return "sha256:" + hashlib.sha256(json.dumps(hashes).encode()).hexdigest()
+
+
+def partitioned_state(partitions):
+    """The footer fields (content_hash, schema_hash, feature_count, downloaded) of a
+    partitioned table as a whole, or None if it has no partitions"""
+    if not partitions:
+        return None
+    schema_hashes = {p.get("schema_hash") for p in partitions.values()}
+    return {
+        "content_hash": partitioned_content_hash(partitions),
+        # null if the partitions differ (a run that failed part way through)
+        "schema_hash": schema_hashes.pop() if len(schema_hashes) == 1 else None,
+        "feature_count": sum(p["feature_count"] for p in partitions.values()),
+        "downloaded": max(p.get("downloaded") or "" for p in partitions.values()) or None,
+    }
+
+
+def describe_partitioned(table, partitions, primary_key):
+    """Manifest fields of a partitioned table, from its partitions' fields. As for a
+    mirror file, geometry_types and bbox are absent for a table without a geometry,
+    and bbox when it has no geometries"""
+    state = partitioned_state(partitions)
+    fields = {
+        "path": "/".join(partition_parts(table)) + "/",
+        "size": sum(p["size"] for p in partitions.values()),
+        "changes": "/".join(change_summary_parts(table)),
+        "feature_count": state["feature_count"],
+        "primary_key": primary_key,
+        "schema_hash": state["schema_hash"],
+        "content_hash": state["content_hash"],
+        "downloaded": state["downloaded"],
+        "partitions": partitions,
+    }
+    spatial = [p for p in partitions.values() if "geometry_types" in p]
+    if spatial:
+        fields["geometry_types"] = sorted({t for p in spatial for t in p["geometry_types"]})
+        boxes = [p["bbox"] for p in spatial if p.get("bbox")]
+        if boxes:
+            fields["bbox"] = [
+                min(b[0] for b in boxes),
+                min(b[1] for b in boxes),
+                max(b[2] for b in boxes),
+                max(b[3] for b in boxes),
+            ]
+    return fields
+
+
+def unpublished_partitions(change, mirror):
+    """The partitions of a change log's last row that the mirror doesn't have:
+    {partition: content_hash (None: removed)}. Empty if they're all published, or
+    there is no record of them"""
+    logged = (change or {}).get("partitions") or {}
+    return {
+        name: content_hash
+        for name, content_hash in logged.items()
+        if (mirror.get(name) or {}).get("content_hash") != content_hash
+    }
+
+
+def _empty_like(path, out_path):
+    """An empty parquet file with the schema of another, to diff a partition added
+    or removed against"""
+    pq.write_table(pq.read_schema(path).empty_table(), out_path)
+    return out_path
+
+
+def _add_summaries(total, summary):
+    for name, value in summary.items():
+        if isinstance(value, bool):
+            total[name] = total.get(name, False) or value
+        elif isinstance(value, int):
+            total[name] = total.get(name, 0) + value
+        elif isinstance(value, list):
+            total[name] = list(dict.fromkeys([*total.get(name, []), *value]))
+        else:
+            total[name] = value
+    return total
+
+
+def diff_partitions(table, dest, mirror, new, keys, tmpdir, now, records):
+    """Diff the partitions that differ between the mirror ({partition: manifest
+    fields}) and the download ({partition: local path}), returning (summary,
+    changed records or None, {partition: content_hash or None} of the partitions
+    changed)"""
+    total, frames, changed = {}, [], {}
+    columns = None
+    unchanged = 0  # records of the partitions not diffed (unchanged)
+    for name in sorted(set(mirror) | set(new)):
+        new_path = new.get(name)
+        new_hash = read_bcdata_metadata(new_path)["content_hash"] if new_path else None
+        if name in mirror and mirror[name]["content_hash"] == new_hash:
+            unchanged += mirror[name]["feature_count"]
+            continue
+        changed[name] = new_hash
+        previous_path = os.path.join(tmpdir, f"previous_{name}.parquet")
+        if name in mirror:
+            dest.download(previous_path, *partition_parts(table, name))
+        if new_path is None:
+            new_path = _empty_like(previous_path, os.path.join(tmpdir, f"empty_{name}.parquet"))
+        elif name not in mirror:
+            _empty_like(new_path, previous_path)
+        elif columns is None:
+            columns = schema_changes(previous_path, new_path)
+        summary, changes = diff_files(previous_path, new_path, keys, timestamp=now, records=records)
+        log.info(
+            f"{table} {name}: "
+            + str({k: summary[k] for k in ("inserted", "deleted", "updated", "duplicates")})
+        )
+        _add_summaries(total, summary)
+        if changes is not None:
+            frames.append(changes)
+        os.remove(previous_path)
+    changes = None
+    if frames:
+        changes = pandas.concat(frames, ignore_index=True)
+        if isinstance(frames[0], geopandas.GeoDataFrame):
+            changes = geopandas.GeoDataFrame(changes, geometry=GEOMETRY_COLUMN, crs=frames[0].crs)
+    if changes is not None:
+        order = changes["_change_type"].map(CHANGE_TYPE_ORDER)
+        changes = (
+            changes.assign(_group=order.str[0], _image=order.str[1])
+            .sort_values(["_group", keys.column, "_image"], kind="stable")
+            .drop(columns=["_group", "_image"])
+        )
+    total["unchanged"] += unchanged
+    for name in ("inserted_keys", "deleted_keys", "updated_keys"):
+        total[name] = sorted(total[name])
+    total["data_changed"] = bool(total["inserted"] or total["deleted"] or total["updated"])
+    columns = columns or {"added": [], "removed": [], "retyped": {}}
+    return total, changes, changed, columns
+
+
+def check_partition_schemas(table, paths):
+    """Fail if the partitions ({partition: local path}) differ in columns or types,
+    naming the differences from the most common schema"""
+    schemas = {name: pq.read_schema(path) for name, path in paths.items()}
+    columns = {name: {f.name: _type_name(f.type) for f in s} for name, s in schemas.items()}
+    keys = [json.dumps(c) for c in columns.values()]
+    common = json.loads(max(set(keys), key=keys.count))
+    problems = []
+    for name, cols in columns.items():
+        if cols == common:
+            continue
+        extra = [c for c in cols if c not in common]
+        missing = [c for c in common if c not in cols]
+        retyped = [f"{c} ({common[c]} -> {t})" for c, t in cols.items() if common.get(c, t) != t]
+        what = [
+            f"{label} {items}"
+            for label, items in (("extra", extra), ("missing", missing), ("retyped", retyped))
+            if items
+        ]
+        problems.append(f"{name}: {', '.join(what)}")
+    if problems:
+        raise filesource.SourceCheckError(
+            f"{table}: partitions differ from the others' columns ({'; '.join(problems)}). "
+            "Choose the columns with columns, or their types with column_types"
+        )
+
+
+def replicate_partitioned(dest, table, fields, now, download, keys):
+    """Check a partitioned table and update the mirror, returning its new manifest
+    fields.
+
+    Each partition is a file, <table>/<table>/<partition>.parquet. The table is
+    compared and logged as a whole (one change log row per change), but only the
+    partitions whose content changed are diffed and uploaded. The table's
+    content_hash is the hash of its partitions' content_hashes.
+
+    The partitions are uploaded after the change log, so a failed run can leave
+    some of them unuploaded. The log's footer lists the partitions its last row
+    changed: the next run uploads those the mirror is missing. If the source has
+    changed since, the table fails, to be sorted out by hand.
+    """
+    result = {"checked": now.isoformat(timespec="seconds")}
+    with tempfile.TemporaryDirectory(prefix="bcdata_replicate_") as tmpdir:
+        mirror = mirror_partitions(dest, table)
+        previous_meta = partitioned_state(mirror)
+        if mirror:
+            result.update(describe_partitioned(table, mirror, fields.get("primary_key")))
+        result["source_url"] = fields["source"]
+        # the catalogue record describes the table in the manifest only (not in the
+        # partitions' footers). A failed lookup keeps the manifest's fields
+        definition = getattr(download, "table_definition", lambda t: None)(table)
+        if definition and definition.get("catalogue"):
+            result.update(catalogue_fields(definition["catalogue"]))
+        else:
+            previous = read_manifest(dest)["tables"].get(table, {}) if "catalogue" in fields else {}
+            result.update({k: previous.get(k) for k in catalogue_fields(None)})
+
+        log_footer = dest.read_footer(*change_log_parts(table))
+        change = last_change(log_footer[0]) if log_footer else None
+        unpublished = unpublished_partitions(change, mirror)
+
+        if mirror and not unpublished and source_unchanged(dest, table, download):
+            log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
+            result["status"] = "unchanged"
+            return result
+
+        names = download.partitions(table)
+        if not names:
+            raise filesource.SourceError(
+                f"{table}: no tables in {fields['source']} match {fields['partition_tables']!r}"
+            )
+        new = {}
+        for name in names:
+            new[name] = os.path.join(tmpdir, f"current_{name}.parquet")
+            download(table, out_path=new[name], partition=name)
+        new_parts = {
+            name: describe_partition(table, name, pq.read_metadata(path), None, None)
+            for name, path in new.items()
+        }
+        check_partition_schemas(table, new)
+        new_meta = partitioned_state(new_parts)
+        result["source_checked"] = download.source_state(table)
+        # keys must be unique across partitions, not just within each
+        key_columns = keys.hash_columns or [keys.column]
+        if not keys.allow_duplicates:
+            n_duplicates = count_duplicates(list(new.values()), key_columns)
+            if n_duplicates:
+                raise DuplicateKeyError(
+                    f"{table}: {n_duplicates} records repeat the {key_columns} values of "
+                    "another record"
+                )
+
+        def upload_partitions(changed):
+            uploaded = dict(mirror)
+            for name, content_hash in changed.items():
+                if content_hash is None:
+                    dest.delete(*partition_parts(table, name))
+                    uploaded.pop(name, None)
+                    continue
+                put = dest.upload(new[name], *partition_parts(table, name))
+                uploaded[name] = {
+                    **new_parts[name],
+                    "size": os.path.getsize(new[name]),
+                    "etag": put.get("e_tag"),
+                }
+            return dict(sorted(uploaded.items()))
+
+        if unpublished:
+            if new_meta["content_hash"] != change["content_hash"]:
+                raise PartialUploadError(
+                    f"{table}: a failed run left partitions {sorted(unpublished)} "
+                    "unuploaded, and the source has changed since. The change log's last "
+                    "row doesn't match the mirror: delete that row (and its records "
+                    "file) and the partitions it changed, then check the table again"
+                )
+            # the source is as logged: upload the rest
+            log.warning(
+                f"{table}: uploading partitions {sorted(unpublished)}, logged as "
+                "changed by a run that failed before uploading them"
+            )
+            partitions = upload_partitions(unpublished)
+            result.update(describe_partitioned(table, partitions, fields.get("primary_key")))
+            result.update(status="changed", changed=now.isoformat(timespec="seconds"))
+            return result
+
+        if previous_meta and previous_meta["content_hash"] == new_meta["content_hash"]:
+            log.info(f"{table}: unchanged ({new_meta['feature_count']} features)")
+            result["status"] = "unchanged"
+            return result
+
+        change_log = None
+        if log_footer:
+            change_log = read_change_log(
+                dest, table, os.path.join(tmpdir, "change_log_previous.parquet")
+            )
+        rekeyed = check_key(table, keys, change_log, fields.get("rekey", False))
+        metadata_changed = [] if previous_meta else None
+        row = change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed)
+        changes = None
+        if previous_meta is None:
+            log.info(f"{table}: initial load ({new_meta['feature_count']} features)")
+            row.update(kind="initial", data_changed=True)
+            changed = {name: p["content_hash"] for name, p in new_parts.items()}
+        else:
+            row["kind"] = "changed"
+            summary, changes, changed, columns = diff_partitions(
+                table,
+                dest,
+                mirror,
+                new,
+                keys,
+                tmpdir,
+                now,
+                fields.get("keep_change_records", False),
+            )
+            row.update(summary)
+            row["columns_added"] = columns["added"]
+            row["columns_removed"] = columns["removed"]
+            row["columns_retyped"] = json.dumps(columns["retyped"]) if columns["retyped"] else None
+            if columns["added"] or columns["removed"]:
+                row["data_changed"] = True
+            row["partitions_added"] = sorted(set(new) - set(mirror))
+            row["partitions_removed"] = sorted(set(mirror) - set(new))
+            row["partitions_changed"] = sorted(set(changed) & set(mirror) & set(new))
+            counts = {k: summary[k] for k in ("inserted", "deleted", "updated", "duplicates")}
+            log.info(f"{table}: changed {counts} in {len(changed)} partitions")
+
+        key = key_type(next(iter(new.values())), keys)
+        log_change(dest, table, tmpdir, change_log, row, changes, key, partitions=changed)
+        partitions = upload_partitions(changed)
+        result.update(describe_partitioned(table, partitions, fields.get("primary_key")))
+        result.update(status=row["kind"], changed=now.isoformat(timespec="seconds"))
+        return result
+
+
+def catalogue_fields(catalogue):
+    """Manifest fields from a BC Data Catalogue record (bcdata's "catalogue")"""
+    catalogue = catalogue or {}
+    return {
+        "title": catalogue.get("title"),
+        "catalogue_url": catalogue.get("url"),
+        "license": catalogue.get("license"),
+        "publisher": catalogue.get("publisher"),
+    }
+
+
 def read_manifest(dest):
-    """The destination's manifest.json, or a new (empty) one"""
+    """The destination's manifest.json, or a new (empty) one, with each table's
+    replication state fields beside its others"""
     manifest = dest.read_json(MANIFEST)
     if not manifest:
         return {"manifest_version": MANIFEST_VERSION, "tables": {}}
@@ -1254,11 +1986,18 @@ def read_manifest(dest):
             f"{dest.url(MANIFEST)}: manifest_version {manifest.get('manifest_version')}, "
             f"this script writes version {MANIFEST_VERSION}"
         )
+    for table, entry in manifest["tables"].items():
+        manifest["tables"][table] = {**entry, **entry.pop("replication", {})}
     return manifest
 
 
 def _ordered(entry):
-    """A manifest entry with its fields in MANIFEST_FIELDS order (any others last)"""
+    """A manifest entry as written: the state fields under "replication", and the
+    fields in MANIFEST_FIELDS (and STATE_FIELDS) order, any others last"""
+    state = {f: entry[f] for f in STATE_FIELDS if f in entry}
+    entry = {k: v for k, v in entry.items() if k not in STATE_FIELDS}
+    if state:
+        entry["replication"] = state
     order = {f: i for i, f in enumerate(MANIFEST_FIELDS)}
     return dict(sorted(entry.items(), key=lambda kv: order.get(kv[0], len(order))))
 
@@ -1284,6 +2023,7 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     if unknown:
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
+    dest.put(MANIFEST_SCHEMA_PATH.read_bytes(), MANIFEST_SCHEMA)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated
@@ -1295,6 +2035,21 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
         write_manifest(dest, manifest, now)
     due = [t for t in selected if force or is_due(config[t], entries.get(t), now)]
     log.info(f"{len(due)} of {len(selected)} tables due")
+    with tempfile.TemporaryDirectory(prefix="bc2parquet_sources_") as workdir:
+        own = download is None
+        if own:
+            download = Download(config, workdir)
+        try:
+            return _run_tables(
+                dest, config, run_order(config, due), manifest, now, download, table_metadata
+            )
+        finally:
+            if own:
+                download.close()
+
+
+def _run_tables(dest, config, due, manifest, now, download, table_metadata):
+    entries = manifest["tables"]
     failures = {}
     for table in due:
         # merge, so an unchanged check keeps the mirror file's fields and the time
