@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["jsonschema", "pytest"]
 
 [tool.uv]
 # a script and its config, not an installable package
@@ -28,3 +28,7 @@ package = false
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.pytest.ini_options]
+# the tests import replicate.py from the repository root
+pythonpath = ["."]
