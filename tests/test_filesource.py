@@ -185,6 +185,101 @@ def test_content_hash_independent_of_download(tmp_path):
     assert hashes[0] == hashes[1]
 
 
+def write_table(tmp_path, gdf, layer="FWA_LAKES_POLY", **options):
+    """Write one source table to a parquet file with filesource.to_parquet"""
+    sources = filesource.Sources(str(tmp_path))
+    path, _ = sources.open(write_source(tmp_path / "source", {layer: gdf}))
+    out = tmp_path / "out.parquet"
+    try:
+        filesource.to_parquet(path, layer, out, name=LAKES, provenance={}, **options)
+    finally:
+        sources.close()
+    return out
+
+
+def test_row_order(tmp_path):
+    # rows in the order bcdata.parquet writes them: by the Hilbert key of each
+    # geometry's bbox midpoint over BC's extent (equal keys in the source's order),
+    # missing geometries last
+    xy = [
+        (1500000, 1500000),
+        (1000000, 1000000),
+        (None, None),
+        (1500000, 1500000),
+        (400000, 1700000),
+    ]
+    gdf = lakes(range(1, 6), list("abcde"))
+    gdf = gdf.set_geometry(
+        gpd.GeoSeries([None if x is None else Point(x, y).buffer(10) for x, y in xy], crs=3005)
+    )
+    out = write_table(tmp_path, gdf)
+
+    present = gdf[gdf.geometry.notna()]
+    keys = present.geometry.centroid.hilbert_distance(total_bounds=filesource.BC_BOUNDS, level=16)
+    expected = list(present.assign(key=keys).sort_values("key", kind="stable")["WATERBODY_POLY_ID"])
+    expected.append(3.0)
+    assert pq.read_table(out)["waterbody_poly_id"].to_pylist() == expected
+
+    # the native Parquet GEOMETRY type, with GeoParquet metadata
+    meta = pq.read_metadata(out)
+    assert "Geometry" in str(meta.schema.column(meta.schema.names.index("geometry")).logical_type)
+    geo = json.loads(meta.metadata[b"geo"])["columns"]["geometry"]
+    assert geo["bbox"] == [399990.0, 999990.0, 1500010.0, 1700010.0]
+    assert geo["crs"]["id"] == {"authority": "EPSG", "code": 3005}
+
+
+def test_cast_rounding_fails(tmp_path):
+    # DuckDB's cast rounds 2.5 to an integer: checked, so the table fails
+    gdf = lakes([1, 2], ["a", "b"])
+    gdf["AREA_HA"] = [1.0, 2.5]
+    with pytest.raises(filesource.SourceCheckError, match="area_ha: can't be written as int32"):
+        write_table(tmp_path, gdf, column_types={"area_ha": "int32"})
+    gdf["AREA_HA"] = [1.0, 3e10]  # too big
+    with pytest.raises(filesource.SourceCheckError, match="area_ha: can't be written as int32"):
+        write_table(tmp_path, gdf, column_types={"area_ha": "int32"})
+    gdf["AREA_HA"] = [1.0, 3e10]
+    out = write_table(tmp_path, gdf, column_types={"area_ha": "int64"})
+    assert pq.read_table(out)["area_ha"].to_pylist() == [1, 30000000000]
+
+
+@pytest.mark.skipif(shutil.which("ogr2ogr") is None, reason="needs ogr2ogr")
+def test_measures_kept(tmp_path):
+    # pyogrio can't write measured geometries: write the geodatabase with ogr2ogr
+    csv = tmp_path / "routes.csv"
+    csv.write_text(
+        'BLUE_LINE_KEY,WKT\n1,"LINESTRING ZM (1200000 500000 10 0,1200100 500100 20 141.4)"\n'
+    )
+    gdb = tmp_path / "TEST.gdb"
+    subprocess.run(
+        [
+            "ogr2ogr",
+            "-f",
+            "OpenFileGDB",
+            str(gdb),
+            str(csv),
+            "-nln",
+            "FWA_ROUTES_SP",
+            "-a_srs",
+            "EPSG:3005",
+            "-nlt",
+            "LINESTRINGZM",
+            "-oo",
+            "GEOM_POSSIBLE_NAMES=WKT",
+            "-oo",
+            "KEEP_GEOM_COLUMNS=NO",
+        ],
+        check=True,
+    )
+    out = tmp_path / "out.parquet"
+    filesource.to_parquet(str(gdb), "FWA_ROUTES_SP", out, name="routes", provenance={})
+    geo = json.loads(pq.read_metadata(out).metadata[b"geo"])["columns"]["geometry"]
+    assert geo["geometry_types"] == ["MultiLineString ZM"]
+    geom = shapely.from_wkb(pq.read_table(out)["geometry"][0].as_py())
+    coords = shapely.get_coordinates(geom, include_z=True, include_m=True).ravel().tolist()
+    # the geodatabase stores measures to its precision
+    assert coords == pytest.approx([1200000, 500000, 10, 0, 1200100, 500100, 20, 141.4])
+
+
 def test_unchanged_source_not_downloaded(tmp_path, dest, monkeypatch):
     source = write_source(
         tmp_path,
@@ -410,10 +505,11 @@ def test_column_types_checked(tmp_path, dest):
     config = {LAKES: config_for(source, column_types={"area_ha": "int64"})[LAKES]}
     failures = run(dest, config)
     assert "area_ha: can't be written as int64" in failures[LAKES]
-    config[LAKES]["column_types"] = {"waterbody_poly_id": "int64", "gnis_name_1": "large_string"}
+    config[LAKES]["column_types"] = {"waterbody_poly_id": "int64", "area_ha": "float32"}
     assert run(dest, config) == {}
     schema = pq.read_schema(io.BytesIO(mirror_file(dest, LAKES)))
-    assert str(schema.field("gnis_name_1").type) == "large_string"
+    assert str(schema.field("waterbody_poly_id").type) == "int64"
+    assert str(schema.field("area_ha").type) == "float"
     # changing column_types rewrites the file, although the source is unchanged
     config[LAKES]["column_types"] = {"waterbody_poly_id": "int32"}
     assert run(dest, config, now=NOW + timedelta(days=31)) == {}

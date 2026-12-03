@@ -130,7 +130,8 @@ primary_key = "waterbody_poly_id"
 - `columns`: write only these columns (eg the public portion of a distribution). The
   geometry is always written
 - `column_types`: types to cast columns to, eg `{ waterbody_poly_id = "int32" }` (arrow
-  type names). The Freshwater Atlas stores its ids as doubles. Casts are checked: a value
+  type names: `int8`-`int64`, `uint8`-`uint64`, `float32`, `float64`, `string`, `bool`,
+  `date32`). The Freshwater Atlas stores its ids as doubles. Casts are checked: a value
   the type can't hold (eg `1.5` as an integer) fails the table. Other columns keep the
   source's types
 - `catalogue`: a BCGW object (eg `whse_basemapping.fwa_lakes_poly`) whose BC Data

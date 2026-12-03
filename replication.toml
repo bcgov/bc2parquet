@@ -56,7 +56,8 @@
 #   columns       the columns to write (default all): eg only the public ones. The
 #                 geometry is always written
 #   column_types  types to cast columns to, eg { waterbody_poly_id = "int32" } (arrow
-#                 type names: int32, int64, float64, string, date32, ...). Checked: a
+#                 type names: int8-int64, uint8-uint64, float32, float64, string,
+#                 bool, date32). Checked: a
 #                 value the type can't hold (eg 1.5 as an integer) fails the table.
 #                 Other columns keep the source's types
 #   catalogue     the BCGW object (eg whse_basemapping.fwa_lakes_poly) whose BC Data
