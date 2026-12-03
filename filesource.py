@@ -124,6 +124,8 @@ class _HTTPRangeFile(io.RawIOBase):
         self.url = url
         r = requests.head(url, timeout=HTTP_TIMEOUT, allow_redirects=True)
         r.raise_for_status()
+        if "Content-Length" not in r.headers:
+            raise SourceError(f"{url}: no Content-Length, can't be read in place")
         self.size = int(r.headers["Content-Length"])
         self.pos = 0
 
@@ -149,6 +151,8 @@ class _HTTPRangeFile(io.RawIOBase):
             self.url, headers={"Range": f"bytes={self.pos}-{end - 1}"}, timeout=HTTP_TIMEOUT
         )
         r.raise_for_status()
+        if r.status_code != 206:  # the whole file, not the range
+            raise SourceError(f"{self.url}: the server ignores range requests")
         data = r.content[: end - self.pos]
         buffer[: len(data)] = data
         self.pos += len(data)

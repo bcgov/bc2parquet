@@ -138,7 +138,8 @@ primary_key = "waterbody_poly_id"
   go in the file's footer, and its title, URL, license and publisher in the manifest. A
   partitioned table's record is in its manifest entry only, refreshed on every check, not
   in the partitions' footers. The record is looked up once per run; if the lookup fails,
-  the table is written without it (as bcdata does). A catalogue edit is picked up the
+  the table is written without it (as bcdata does), and the source is downloaded again
+  on the next run to retry it. A catalogue edit is picked up the
   next time the source is downloaded (when it changes); adding or changing the option
   rewrites the file
 - `source_password`: the environment variable holding the zip's password. GDAL can't read

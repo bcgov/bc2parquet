@@ -557,6 +557,8 @@ def test_partitioned_changes(tmp_path, dest):
         [2],
     )
     assert (row["inserted"], row["deleted"], row["updated"]) == (2, 2, 1)
+    # 1 in AAAA, and BBBB's (not diffed)
+    assert row["unchanged"] == 2
     assert row["partitions_added"] == ["CCCC"]
     assert row["partitions_removed"] == ["DDDD"]
     assert row["partitions_changed"] == ["AAAA"]
@@ -804,3 +806,50 @@ def test_catalogue_config():
     text = '["t"]\nschedule = "weekly"\nsource = "/x.zip"\nprimary_key = "id"\ncatalogue = "A.B"\n'
     with pytest.raises(replicate.ConfigError, match="catalogue must be lowercase"):
         replicate.load_config(text, table_metadata={})
+
+
+def test_catalogue_lookup_retried(tmp_path, dest, monkeypatch):
+    calls = []
+
+    def lookup(name):
+        calls.append(name)
+        if len(calls) == 1:
+            raise ValueError("catalogue down")
+        return DEFINITION
+
+    monkeypatch.setattr(replicate.bcdata.bcdc, "get_table_definition", lookup)
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])}, mtime=1_700_000_000)
+    config = {LAKES: config_for(source, catalogue=LAKES)[LAKES]}
+    run(dest, config)
+    assert footer(dest, LAKES)["catalogue"] is None
+    assert "source_checked" not in replicate.read_manifest(dest)["tables"][LAKES]
+    # the source is unchanged, but downloaded again to retry the lookup
+    assert run(dest, config, now=NOW + timedelta(days=30)) == {}
+    assert footer(dest, LAKES)["catalogue"]["title"] == "Freshwater Atlas - Lakes"
+    assert changes(dest, LAKES)[-1]["kind"] == "metadata"
+    assert "source_checked" in replicate.read_manifest(dest)["tables"][LAKES]
+
+
+class _Response:
+    def __init__(self, status_code, headers=None, content=b""):
+        self.status_code, self.headers, self.content = status_code, headers or {}, content
+
+    def raise_for_status(self):
+        pass
+
+
+def test_range_requests_required(monkeypatch):
+    monkeypatch.setattr(
+        filesource.requests, "head", lambda *a, **k: _Response(200, {"Content-Length": "10"})
+    )
+    # a server that ignores Range sends the whole file (200, not 206)
+    monkeypatch.setattr(
+        filesource.requests, "get", lambda *a, **k: _Response(200, content=b"x" * 10)
+    )
+    f = filesource._HTTPRangeFile("https://example.com/a.zip")
+    f.seek(5)
+    with pytest.raises(filesource.SourceError, match="ignores range requests"):
+        f.read(2)
+    monkeypatch.setattr(filesource.requests, "head", lambda *a, **k: _Response(200))
+    with pytest.raises(filesource.SourceError, match="no Content-Length"):
+        filesource._HTTPRangeFile("https://example.com/a.zip")

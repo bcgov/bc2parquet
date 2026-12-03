@@ -1202,8 +1202,9 @@ def last_change(log_footer):
 
 def is_published(change, mirror_meta):
     """Whether the mirror file is the one a change log's last row describes"""
-    if change is None:
-        return True  # no record of it: assume so
+    if change is None or change.get("content_hash") is None:
+        # no record of it (or an empty log): assume so
+        return True
     return bool(mirror_meta) and (
         (mirror_meta["content_hash"], mirror_meta.get("downloaded"))
         == (change["content_hash"], change["downloaded"])
@@ -1403,7 +1404,11 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
         new_path = os.path.join(tmpdir, "current.parquet")
         download(table, out_path=new_path)
         new_meta = read_bcdata_metadata(new_path)
-        if "source" in fields:
+        # a configured catalogue whose lookup failed isn't recorded as checked, so
+        # the next run downloads again and retries it
+        if "source" in fields and not (
+            "catalogue" in fields and download.table_definition(table) is None
+        ):
             entry["source_checked"] = download.source_state(table)
         # check every download, not only changed ones, so a key that stops being
         # unique is reported the first time it happens
@@ -1738,10 +1743,12 @@ def diff_partitions(table, dest, mirror, new, keys, tmpdir, now, records):
     changed)"""
     total, frames, changed = {}, [], {}
     columns = None
+    unchanged = 0  # records of the partitions not diffed (unchanged)
     for name in sorted(set(mirror) | set(new)):
         new_path = new.get(name)
         new_hash = read_bcdata_metadata(new_path)["content_hash"] if new_path else None
         if name in mirror and mirror[name]["content_hash"] == new_hash:
+            unchanged += mirror[name]["feature_count"]
             continue
         changed[name] = new_hash
         previous_path = os.path.join(tmpdir, f"previous_{name}.parquet")
@@ -1774,6 +1781,7 @@ def diff_partitions(table, dest, mirror, new, keys, tmpdir, now, records):
             .sort_values(["_group", keys.column, "_image"], kind="stable")
             .drop(columns=["_group", "_image"])
         )
+    total["unchanged"] += unchanged
     for name in ("inserted_keys", "deleted_keys", "updated_keys"):
         total[name] = sorted(total[name])
     total["data_changed"] = bool(total["inserted"] or total["deleted"] or total["updated"])
