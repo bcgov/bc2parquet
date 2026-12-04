@@ -9,6 +9,10 @@ updates:
     # runs with: check that bcdata, fit_changedetector, duckdb or pyarrow changes don't
     # change the files written or the changes detected
     versioning-strategy: "lockfile-only"
+    # wait a week after a release: a compromised release is usually pulled by then,
+    # and these updates run in jobs holding the mirror's write credentials
+    cooldown:
+      default-days: 7
     groups:
       python:
         patterns: ["*"]
@@ -17,6 +21,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
