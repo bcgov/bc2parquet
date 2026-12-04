@@ -163,6 +163,11 @@ finds problems.
 Each run reads `manifest.json` and checks the tables that are due. Schedules have 12
 hours' slack, so a weekly table is checked at the same daily run each week.
 
+A table with `schedule = "manual"` is loaded by the next run after it is added, then
+checked only when a run names it (`--tables`, or the workflow's `tables` input). A
+forced run of all tables (`--force`) leaves it out: a WFS table is downloaded whole on
+each check.
+
 For each due table:
 
 1. **Download** the whole table to a temp file. A WFS download whose record count

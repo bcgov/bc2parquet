@@ -181,6 +181,36 @@ def test_is_due():
     assert replicate.is_due(fields, checked, NOW)
 
 
+def test_is_due_manual():
+    fields = {"schedule": "manual"}
+    assert replicate.is_due(fields, None, NOW)  # its initial load
+    checked = {"checked": (NOW - timedelta(days=1000)).isoformat()}
+    assert not replicate.is_due(fields, checked, NOW)
+
+
+def test_manual_schedule(dest, download):
+    config = {**CONFIG, TABLE: {"schedule": "manual"}}
+
+    def run_manual(now, **kwargs):
+        replicate.run(
+            dest, config, download=download, table_metadata=TABLE_METADATA, now=now, **kwargs
+        )
+        return manifest_tables(dest)[TABLE]["checked"]
+
+    download.data = {TABLE: gdf([1], ["a"]), HASHED: gdf([1], ["a"])}
+    # loaded by the first run
+    assert run_manual(NOW) == NOW.isoformat()
+    # not by later runs, even forced, while scheduled tables are
+    later = NOW + timedelta(days=400)
+    assert run_manual(later, force=True) == NOW.isoformat()
+    assert manifest_tables(dest)[HASHED]["checked"] == later.isoformat()
+    # checked when named
+    download.data[TABLE] = gdf([1, 2], ["a", "b"])
+    latest = later + timedelta(days=1)
+    assert run_manual(latest, tables=[TABLE]) == latest.isoformat()
+    assert changes(dest, TABLE)[-1]["inserted_keys"] == [2]
+
+
 # ---- replication ----
 
 

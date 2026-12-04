@@ -16,6 +16,8 @@ name: Replicate tables
 #   of the transport_line tables in replication.toml)
 #
 # Manual runs can check named tables, and check tables that aren't due (force).
+# Tables with schedule "manual" are checked only when named (after their initial
+# load), not by a forced run of all tables.
 #
 # Tables that fail (after bcdata's retries of each request) are tried again by the
 # retry job, on a new runner: a refusal lasting that long probably means DataBC is
@@ -26,11 +28,11 @@ on:
   workflow_dispatch:
     inputs:
       tables:
-        description: Comma separated tables to check (default all)
+        description: Comma separated tables to check (default all). Manual tables are checked only when named
         required: false
         type: string
       force:
-        description: Check tables even if they aren't due
+        description: Check scheduled tables even if they aren't due (not manual tables)
         required: false
         type: boolean
         default: false
