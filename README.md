@@ -41,6 +41,10 @@ SELECT count(*), ST_AsText(ST_Extent_Agg(geometry))
 FROM 'https://nrs.objectstore.gov.bc.ca/<bucket>/bcdata/whse_fish.pscis_remediation_svw/whse_fish.pscis_remediation_svw.parquet';
 ```
 
+Or with GDAL (built with the Parquet driver):
+
+    ogrinfo -so -al /vsicurl/https://nrs.objectstore.gov.bc.ca/<bucket>/bcdata/whse_fish.pscis_remediation_svw/whse_fish.pscis_remediation_svw.parquet
+
 With geopandas, `gpd.read_parquet(url)` reads a URL if fsspec and aiohttp are installed.
 
 See [Finding changed records](docs/files.md#finding-changed-records) to query the change logs.
