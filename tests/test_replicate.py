@@ -28,7 +28,7 @@ TABLE = "whse_test.keyed"
 HASHED = "whse_test.hashed"
 TABLE_METADATA = {TABLE: {"primary_key": "id"}, HASHED: {"sort_key": "id"}}
 CONFIG = {
-    TABLE: {"schedule": "weekly", "keep_change_records": True},
+    TABLE: {"schedule": "weekly"},
     HASHED: {"schedule": "weekly", "hash_columns": ["name", "geometry"], "ignore_columns": ["id"]},
 }
 NOW = datetime(2026, 11, 24, 6, 0, tzinfo=UTC)
@@ -120,11 +120,6 @@ def changes(dest, table):
     return [{**r, "_table": table} for r in read_table(dest, table, "changes.parquet").to_pylist()]
 
 
-def records(dest, record):
-    """The changed records file of a change log row"""
-    return read_gdf(dest, record["_table"], *record["records_file"].split("/"))
-
-
 # ---- configuration ----
 
 
@@ -142,7 +137,6 @@ def test_bundled_config_is_valid():
         ('["whse_test.hashed"]\nschedule = "weekly"\nhash_columns = []', "list of column names"),
         ('["whse_test.hashed"]\nschedule = "weekly"\nhash_columns = ["A"]', "lowercase"),
         ('["whse_test.keyed"]\nschedule = "weekly"\nquery = "x"', "Unknown field"),
-        ('["whse_test.keyed"]\nschedule = "weekly"\nkeep_change_records = "yes"', "true or false"),
         ('["whse_test.keyed"]\nschedule = "weekly"\nrekey = 1', "true or false"),
         ('["WHSE_TEST.KEYED"]\nschedule = "weekly"', "lowercase"),
         (
@@ -229,17 +223,6 @@ def test_initial_unchanged_changed(dest, download):
     assert record["inserted_keys"] == [4]
     assert record["deleted_keys"] == [3]
     assert record["updated_keys"] == [2]
-    assert record["records_file"] == "changes/20261208T060000Z.parquet"
-    rows = records(dest, record)
-    assert list(rows.columns) == ["id", "name", "geometry", "_change_type", "_commit_timestamp"]
-    # ordered by type, then key, preimage before postimage
-    assert list(zip(rows["_change_type"], rows["id"], rows["name"])) == [
-        ("insert", 4, "d"),
-        ("delete", 3, "c"),
-        ("update_preimage", 2, "b"),
-        ("update_postimage", 2, "B"),
-    ]
-    assert (rows["_commit_timestamp"] == later).all()
     # changes.json: the log without the keys, readable
     summary = dest.read_json(TABLE, "changes.json")
     assert summary["table"] == TABLE
@@ -247,7 +230,6 @@ def test_initial_unchanged_changed(dest, download):
     last = summary["changes"][-1]
     assert last["_commit_timestamp"] == later.isoformat()
     assert (last["inserted"], last["deleted"], last["updated"]) == (1, 1, 1)
-    assert last["records_file"] == "changes/20261208T060000Z.parquet"
     assert not any(k.endswith("_keys") or k.startswith("duplicate_keys") for k in last)
     assert list(last)[:2] == ["_commit_timestamp", "kind"]  # log column order
     # the mirror is the new download
@@ -273,11 +255,9 @@ def test_generated_key(dest, download):
     assert (record["inserted"], record["deleted"]) == (2, 2)
     # the mirror file has no generated key
     assert replicate.HASH_KEY not in read_gdf(dest, HASHED, f"{HASHED}.parquet").columns
-    # keep_change_records defaults to false: keys (hashes) recorded, but no changed records
+    # the keys are hashes
     assert [len(record[f"{t}_keys"]) for t in ("inserted", "deleted", "updated")] == [2, 2, 0]
     assert all(isinstance(k, str) for k in record["inserted_keys"])
-    assert record["records_file"] is None
-    assert listed(dest, HASHED, "changes") == []
     assert record["duplicate_keys_previous"] is None
     # the log has a row for each change, the initial load first
     assert [r["kind"] for r in changes(dest, HASHED)] == ["initial", "changed"]
@@ -390,20 +370,20 @@ def test_unknown_table(dest, download):
         run(dest, download, tables=["whse_test.other"])
 
 
-def test_modified_geometry_keeps_previous(dest, download):
+def test_modified_geometry_is_update(dest, download):
     download.data = {TABLE: gdf([1], ["a"], geoms=[Point(1, 1)])}
     run(dest, download, tables=[TABLE])
     download.data[TABLE] = gdf([1], ["a"], geoms=[Point(2, 2)])
     run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
-    rows = records(dest, changes(dest, TABLE)[-1]).set_index("_change_type")
-    assert rows.loc["update_preimage", "geometry"] == Point(1, 1)
-    assert rows.loc["update_postimage", "geometry"] == Point(2, 2)
+    record = changes(dest, TABLE)[-1]
+    assert (record["inserted"], record["deleted"], record["updated"]) == (0, 0, 1)
+    assert record["updated_keys"] == [1]
 
 
 def test_duplicates_allowed(dest, download):
     # two records with the same hashed values can't be paired between files:
     # the first is compared, the second only counted
-    config = {HASHED: {**CONFIG[HASHED], "allow_duplicates": True, "keep_change_records": True}}
+    config = {HASHED: {**CONFIG[HASHED], "allow_duplicates": True}}
     kwargs = {"download": download, "table_metadata": TABLE_METADATA, "tables": [HASHED]}
     download.data = {HASHED: gdf([1, 2, 3], ["a", "a", "b"], geoms=[Point(1, 1)] * 3)}
     assert replicate.run(dest, config, now=NOW, **kwargs) == {}
@@ -416,9 +396,6 @@ def test_duplicates_allowed(dest, download):
     # each file's uncompared duplicate is listed by its key (the hash of "a")
     assert len(record["duplicate_keys_previous"]) == len(record["duplicate_keys_current"]) == 1
     assert record["duplicate_keys_previous"] == record["duplicate_keys_current"]
-    # duplicates are counted, not written as changes
-    rows = records(dest, record)
-    assert sorted(rows["_change_type"]) == ["delete", "insert"]
 
 
 def test_duplicates_not_allowed(dest, download):
@@ -485,7 +462,7 @@ def test_rekey(dest, download, caplog):
     assert "rekey is set but the key is unchanged" in caplog.text
 
 
-def test_failed_log_leaves_no_records_file(dest, download, monkeypatch):
+def test_failed_log_leaves_mirror_unchanged(dest, download, monkeypatch):
     download.data = {TABLE: gdf([1], ["a"])}
     run(dest, download, tables=[TABLE])
     download.data[TABLE] = gdf([1], ["b"])
@@ -495,7 +472,6 @@ def test_failed_log_leaves_no_records_file(dest, download, monkeypatch):
 
     monkeypatch.setattr(replicate, "append_change_log", fail)
     assert "log failed" in run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])[TABLE]
-    assert listed(dest, TABLE, "changes") == []
     assert len(changes(dest, TABLE)) == 1
     # the mirror is unchanged
     assert read_gdf(dest, TABLE, f"{TABLE}.parquet")["name"].tolist() == ["a"]
@@ -522,8 +498,6 @@ def test_metadata_changed(dest, download):
     assert record["metadata_changed"] == ["columns", "catalogue"]
     assert record["previous_content_hash"] == record["current_content_hash"]
     assert record["inserted"] is None
-    assert record["records_file"] is None
-    assert listed(dest, TABLE, "changes") == []
     # the mirror's footer is the new one
     footer = dest.read_bcdata_metadata(TABLE, f"{TABLE}.parquet")
     assert footer["catalogue"]["license"]["title"] == "Access Only"
@@ -655,7 +629,6 @@ def test_hash_changed_data_unchanged(dest, download):
     record = changes(dest, TABLE)[-1]
     assert record["kind"] == "changed"
     assert not record["data_changed"]
-    assert record["records_file"] is None
 
 
 def test_destination_footer_only(dest):
@@ -832,48 +805,21 @@ def test_manifest_version_mismatch(dest):
         replicate.run(dest, CONFIG, table_metadata=TABLE_METADATA, now=NOW)
 
 
-def test_change_files_compression(dest, download):
-    # the change log and change records files are zstd, like the mirror files
+def test_change_log_compression(dest, download):
+    # the change log is zstd, like the mirror files
     download.data = {TABLE: gdf([1, 2, 3], ["a", "b", "c"])}
     run(dest, download)
     download.data[TABLE] = gdf([1, 2, 4], ["a", "B", "d"])
     run(dest, download, now=NOW + timedelta(days=14))
-    record = changes(dest, TABLE)[-1]
-    for parts in [(TABLE, "changes.parquet"), (TABLE, *record["records_file"].split("/"))]:
-        meta = pq.read_metadata(io.BytesIO(dest.read_bytes(*parts)))
-        assert meta.row_group(0).column(0).compression == "ZSTD", parts
-
-
-def test_change_records_geoparquet(dest, download):
-    # change records files are GeoParquet 2.0 with the native geometry type, like
-    # the mirror files (geopandas' to_parquet would write GeoParquet 1.1)
-    download.data = {TABLE: gdf([1, 2, 3], ["a", "b", "c"])}
-    run(dest, download)
-    download.data[TABLE] = gdf([1, 2, 4], ["a", "B", "d"])
-    run(dest, download, now=NOW + timedelta(days=14))
-    record = changes(dest, TABLE)[-1]
-    f = pq.ParquetFile(io.BytesIO(dest.read_bytes(TABLE, *record["records_file"].split("/"))))
-    geo = json.loads(f.metadata.metadata[b"geo"])
-    assert geo["version"] == "2.0.0"
-    assert geo["primary_column"] == "geometry"
-    column = geo["columns"]["geometry"]
-    assert column["geometry_types"] == ["Point"]
-    assert column["crs"]["id"] == {"authority": "EPSG", "code": 3005}
-    assert len(column["bbox"]) == 4
-    geometry = f.schema.column(f.schema.names.index("geometry"))
-    assert str(geometry.logical_type).startswith("Geometry(")
-    # column order is kept, and the file reads back with geopandas
-    assert f.schema.names == ["id", "name", "geometry", "_change_type", "_commit_timestamp"]
-    rows = records(dest, record)
-    assert rows.crs.to_epsg() == 3005
-    assert len(rows) == 4
+    meta = pq.read_metadata(io.BytesIO(dest.read_bytes(TABLE, "changes.parquet")))
+    assert meta.row_group(0).column(0).compression == "ZSTD"
 
 
 # ---- failed runs ----
 
 
 def fail_mirror_upload(dest, monkeypatch):
-    """Make uploads of mirror files fail (the change log and records still upload)"""
+    """Make uploads of mirror files fail (the change log still uploads)"""
     upload = dest.upload
 
     def failing(local_path, *parts):
@@ -895,7 +841,6 @@ def test_failed_mirror_upload_logged_once(dest, download, monkeypatch):
     assert "mirror upload failed" in failures[TABLE]
     # the change is logged, the mirror file is the old one
     assert len(changes(dest, TABLE)) == 2
-    assert listed(dest, TABLE, "changes") == [f"{TABLE}/changes/20261201T060000Z.parquet"]
 
     # the next run drops the unpublished row, and logs the change once
     later = NOW + timedelta(days=8)
@@ -905,7 +850,6 @@ def test_failed_mirror_upload_logged_once(dest, download, monkeypatch):
     assert [r["kind"] for r in rows] == ["initial", "changed"]
     assert rows[-1]["_commit_timestamp"] == later
     assert rows[-1]["updated_keys"] == [2]
-    assert listed(dest, TABLE, "changes") == [f"{TABLE}/changes/20261202T060000Z.parquet"]
     assert [c["kind"] for c in dest.read_json(TABLE, "changes.json")["changes"]] == [
         "initial",
         "changed",
@@ -944,7 +888,6 @@ def test_failed_upload_then_reverted(dest, download, monkeypatch):
     assert run(dest, download, now=NOW + timedelta(days=8), tables=[TABLE]) == {}
     assert [r["kind"] for r in changes(dest, TABLE)] == ["initial"]
     assert [c["kind"] for c in dest.read_json(TABLE, "changes.json")["changes"]] == ["initial"]
-    assert listed(dest, TABLE, "changes") == []
     assert manifest_tables(dest)[TABLE]["status"] == "unchanged"
 
 

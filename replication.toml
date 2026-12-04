@@ -11,11 +11,6 @@
 #
 #   schedule      how often to check the table for changes:
 #                 daily | weekly | monthly | quarterly
-#   keep_change_records  true to keep the changed records (full rows) of each
-#                 change, in <table>/changes/<timestamp>.parquet. Default false: the
-#                 table's change log (<table>/changes.parquet) still has the counts
-#                 and the keys of the inserted, deleted and updated records. See
-#                 docs/change-records.md
 #   hash_columns  for tables with no primary_key in table_metadata.toml: the columns
 #                 a key is generated from, for change detection: their values (logged
 #                 as a JSON array, eg ["W0010","D",9]), or a hash when "geometry" is

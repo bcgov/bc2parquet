@@ -97,7 +97,6 @@ def config_for(source, **extra):
             "schedule": "monthly",
             "source": source,
             "primary_key": "edge_type",
-            "keep_change_records": True,
         },
     }
 
@@ -481,14 +480,6 @@ def test_changed_source(tmp_path, dest):
     assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == ([4], [3], [2])
     row = changes(dest, CODES)[-1]
     assert row["updated_keys"] == [2]
-    # change records of a table without geometry: plain parquet
-    records = dest.read_bytes(CODES, *row["records_file"].split("/"))
-    assert b"geo" not in (pq.read_metadata(io.BytesIO(records)).metadata or {})
-    rows = pq.read_table(io.BytesIO(records)).to_pylist()
-    assert [(r["_change_type"], r["edge_description"]) for r in rows] == [
-        ("update_preimage", "y"),
-        ("update_postimage", "Y"),
-    ]
 
 
 def test_columns_selected(tmp_path, dest):
@@ -524,22 +515,6 @@ def test_duplicate_primary_key(tmp_path, dest):
     source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1, 1], ["a", "b"])})
     failures = run(dest, {LAKES: config_for(source)[LAKES]})
     assert "duplicated values in waterbody_poly_id" in failures[LAKES]
-
-
-def test_geometry_type_names():
-    # measures (eg FWA_ROUTES_SP's) are named as GeoParquet names them. pyogrio
-    # can't write measured geometries, so this isn't tested through a geodatabase
-    geoms = shapely.from_wkt(
-        [
-            "MULTILINESTRING ZM ((1000000 1000000 5 0, 1000100 1000000 6 100))",
-            "POINT M (1000000 1000000 3)",
-            "POINT (1000000 1000000)",
-            None,
-        ]
-    )
-    types, bbox = filesource.geometry_summary(geoms, ~shapely.is_missing(geoms))
-    assert types == {"MultiLineString ZM", "Point M", "Point"}
-    assert list(bbox) == [1000000, 1000000, 1000100, 1000000]
 
 
 @pytest.mark.skipif(shutil.which("zip") is None, reason="needs the zip command")
@@ -722,7 +697,6 @@ def partitioned_config(source, **extra):
             "partition_tables": "[A-Z]{4}",
             "primary_key": "waterbody_poly_id",
             "column_types": {"waterbody_poly_id": "int32"},
-            "keep_change_records": True,
             **extra,
         }
     }
@@ -837,18 +811,6 @@ def test_partitioned_changes(tmp_path, dest):
     assert entry["partitions"]["BBBB"]["etag"] == etag_b  # not uploaded again
     assert not dest.exists(STREAMS, STREAMS, "DDDD.parquet")
     assert entry["content_hash"] == row["current_content_hash"]
-
-    records = pq.read_table(
-        io.BytesIO(dest.read_bytes(STREAMS, *row["records_file"].split("/")))
-    ).to_pylist()
-    assert [(r["_change_type"], r["waterbody_poly_id"]) for r in records] == [
-        ("insert", 3),
-        ("insert", 6),
-        ("delete", 3),
-        ("delete", 5),
-        ("update_preimage", 2),
-        ("update_postimage", 2),
-    ]
 
 
 def test_partitioned_duplicate_key_across_partitions(tmp_path, dest):

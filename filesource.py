@@ -43,7 +43,6 @@ import pyarrow.parquet as pq
 import pyogrio
 import pyproj
 import requests
-import shapely
 from bcdata.parquet import ZSTD_LEVEL
 
 log = logging.getLogger("replicate.filesource")
@@ -66,17 +65,6 @@ _GEO_OPTION = ", GEOPARQUET_VERSION 'V2'"
 # columns a file geodatabase maintains from the geometry, named after the geometry
 # column (lowercase)
 GEOMETRY_DERIVED = ("_length", "_area")
-
-GEOMETRY_TYPE_NAMES = {
-    0: "Point",
-    1: "LineString",
-    2: "LineString",  # LinearRing
-    3: "Polygon",
-    4: "MultiPoint",
-    5: "MultiLineString",
-    6: "MultiPolygon",
-    7: "GeometryCollection",
-}
 
 _DUCKDB_GEOMETRY_TYPES = {
     "POINT": "Point",
@@ -343,22 +331,6 @@ def _quote(name):
 def _literal(value):
     """A SQL string literal"""
     return "'" + str(value).replace("'", "''") + "'"
-
-
-def _geometry_type_name(type_id, has_z, has_m):
-    suffix = ("Z" if has_z else "") + ("M" if has_m else "")
-    return GEOMETRY_TYPE_NAMES[type_id] + (f" {suffix}" if suffix else "")
-
-
-def geometry_summary(geoms, present):
-    """(set of GeoParquet geometry type names, bounds) of the present geometries"""
-    if not present.any():
-        return set(), None
-    g = geoms[present]
-    combos = zip(
-        shapely.get_type_id(g).tolist(), shapely.has_z(g).tolist(), shapely.has_m(g).tolist()
-    )
-    return {_geometry_type_name(*c) for c in set(combos)}, shapely.total_bounds(g)
 
 
 def schema_hash(fields):
