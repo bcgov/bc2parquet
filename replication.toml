@@ -115,6 +115,19 @@ schedule = "weekly"
 ["whse_fish.pscis_remediation_svw"]
 schedule = "weekly"
 
+["whse_mineral_tenure.mta_acquired_tenure_svw"]
+schedule = "weekly"
+
+["whse_tantalis.ta_crown_tenures_svw"]
+schedule = "weekly"
+# objectid appears to be regenerated on refresh (contiguous from 1 on 2026-12-03), so
+# a natural key is used. intrid_sid identifies the interest parcel; on 2026-12-03, 31
+# parcels had both an APPLICATION and a TENURE record (differing only in stage and
+# status), so tenure_stage is included. A parcel moving from application to tenure is
+# then reported as deleted + new. 5 pairs of records were identical apart from objectid
+allow_duplicates = true
+hash_columns = ["intrid_sid", "tenure_stage"]
+
 # ---- monthly ----
 
 ["whse_admin_boundaries.clab_indian_reserves"]
