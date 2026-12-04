@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Replicate BC open data to a GeoParquet mirror, and log changes between checks"
 readme = "README.md"
 license = {text = "Apache-2.0"}
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 dependencies = [
     "bcdata>=0.19.1",
     "duckdb>=2.0",
@@ -31,7 +31,7 @@ package = false
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py313"
 
 [tool.pytest.ini_options]
 # the tests import replicate.py from the repository root
