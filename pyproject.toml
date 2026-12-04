@@ -3,7 +3,8 @@ name = "bc2parquet"
 version = "0.1.0"
 description = "Replicate BC open data to a GeoParquet mirror, and log changes between checks"
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
     "bcdata>=0.19.1",
