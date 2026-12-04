@@ -63,6 +63,7 @@ See [Finding changed records](docs/files.md#finding-changed-records) to query th
 | `--failed-tables` | on failure, write the failed tables to this file, in `--tables` format |
 | `-v` | debug logging |
 | `--validate` | check `replication.toml` instead of replicating (see [Validating](#validating)) |
+| `--manifest` | with `--validate`: the mirror's `manifest.json` (URL or path), to read only the file sources that changed since they were replicated |
 
 Example destinations:
 
