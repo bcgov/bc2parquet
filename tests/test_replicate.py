@@ -253,6 +253,8 @@ def test_initial_unchanged_changed(dest, download):
     assert record["inserted_keys"] == [4]
     assert record["deleted_keys"] == [3]
     assert record["updated_keys"] == [2]
+    assert record["bc2parquet_commit"] == replicate.bc2parquet_commit()
+    assert len(record["bc2parquet_commit"]) == 40  # the tests run from a checkout
     # changes.json: the log without the keys, readable
     summary = dest.read_json(TABLE, "changes.json")
     assert summary["table"] == TABLE
