@@ -182,6 +182,5 @@ WHERE json_array(forest_file_id, map_block_id, amendment_id, ml_type_code, life_
 ```
 
 - Deleted records aren't in the target file: only their keys and bounding boxes are logged.
-- Rows logged before the bounding box columns were added (December 2026) have none.
 - Hashed keys (`_bcdata_hash_key`) can't be looked up in the target file.
 - Check `rekeyed` before comparing keys across changes.
