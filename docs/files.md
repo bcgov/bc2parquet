@@ -116,6 +116,7 @@ The change log: one row per `initial`, `metadata` or `changed` check.
 | `dropped_null_geometry_previous`, `dropped_null_geometry_current` | int64 | records without geometry left out of a geometry-hashed comparison |
 | `partitions_added`, `partitions_removed`, `partitions_changed` | list\<string\> | partitioned tables only |
 | `bcdata_version`, `fit_changedetector_version` | string | |
+| `bc2parquet_commit` | string | the [bc2parquet](https://github.com/bcgov/bc2parquet) commit the run used |
 
 `key` is the primary key's type, or string for a generated key.
 

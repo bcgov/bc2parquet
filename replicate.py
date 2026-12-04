@@ -51,11 +51,13 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
 
 import bcdata
@@ -1016,6 +1018,7 @@ def change_log_schema(key_type):
             ("partitions_changed", strings),
             ("bcdata_version", string),
             ("fit_changedetector_version", string),
+            ("bc2parquet_commit", string),
         ]
     )
 
@@ -1500,6 +1503,23 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
         return entry
 
 
+@cache
+def bc2parquet_commit():
+    """The commit of this repository the script runs from (None if it isn't a git
+    checkout), recorded in the change log: this code decides the files written and
+    the changes found"""
+    try:
+        result = subprocess.run(
+            ["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return result.stdout.strip()
+
+
 def change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed):
     """A change log row's fields describing the check, its key and the two versions"""
     row = {
@@ -1511,6 +1531,7 @@ def change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed):
         "allow_duplicates": keys.allow_duplicates,
         "metadata_changed": metadata_changed,
         "bcdata_version": bcdata.__version__,
+        "bc2parquet_commit": bc2parquet_commit(),
     }
     for prefix, meta in (("previous", previous_meta), ("current", new_meta)):
         for k in ("content_hash", "schema_hash", "feature_count", "downloaded"):
