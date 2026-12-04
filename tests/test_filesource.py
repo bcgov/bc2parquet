@@ -800,6 +800,14 @@ def test_partitioned_changes(tmp_path, dest):
         [2],
     )
     assert (row["inserted"], row["deleted"], row["updated"]) == (2, 2, 1)
+
+    # bounding boxes follow their keys across partitions (lakes are 10 m buffers)
+    def bbox(i):
+        x = 1000000 + i
+        return {"xmin": x - 10, "ymin": 999990.0, "xmax": x + 10, "ymax": 1000010.0}
+
+    assert (row["inserted_bbox"], row["deleted_bbox"]) == ([bbox(3), bbox(6)], [bbox(3), bbox(5)])
+    assert row["updated_bbox_previous"] == row["updated_bbox_current"] == [bbox(2)]
     # 1 in AAAA, and BBBB's (not diffed)
     assert row["unchanged"] == 2
     assert row["partitions_added"] == ["CCCC"]

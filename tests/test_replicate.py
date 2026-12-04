@@ -380,6 +380,70 @@ def test_modified_geometry_is_update(dest, download):
     assert record["updated_keys"] == [1]
 
 
+def bbox(x, y, x2=None, y2=None):
+    return {"xmin": x, "ymin": y, "xmax": x if x2 is None else x2, "ymax": y if y2 is None else y2}
+
+
+def test_change_log_bboxes(dest, download):
+    # each key list has a bounding box per key: deleted records where they were,
+    # inserted ones where they are, updated ones both (moved or not)
+    download.data = {
+        TABLE: gdf(
+            [1, 2, 3, 5],
+            ["a", "b", "c", "e"],
+            geoms=[Point(1, 1), Point(2, 2), Point(3, 3), Point(5, 5)],
+        )
+    }
+    run(dest, download, tables=[TABLE])
+    assert changes(dest, TABLE)[0]["deleted_bbox"] is None  # initial load: nothing compared
+    # 1 renamed, 2 moved, 3 deleted, 4 inserted, 5 loses its geometry
+    download.data[TABLE] = gdf(
+        [1, 2, 4, 5], ["A", "b", "d", "e"], geoms=[Point(1, 1), Point(20, 20), Point(4, 4), None]
+    )
+    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
+    row = changes(dest, TABLE)[-1]
+    assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == ([4], [3], [1, 2, 5])
+    assert row["inserted_bbox"] == [bbox(4, 4)]
+    assert row["deleted_bbox"] == [bbox(3, 3)]
+    assert row["updated_bbox_previous"] == [bbox(1, 1), bbox(2, 2), bbox(5, 5)]
+    assert row["updated_bbox_current"] == [bbox(1, 1), bbox(20, 20), None]
+    # changes.json leaves them out, as the keys
+    last = dest.read_json(TABLE, "changes.json")["changes"][-1]
+    assert not any("bbox" in k for k in last)
+
+
+def test_change_log_bboxes_no_geometry(dest, download):
+    download.data = {TABLE: pd.DataFrame({"id": [1, 2], "name": ["a", "b"]})}
+    run(dest, download, tables=[TABLE])
+    download.data[TABLE] = pd.DataFrame({"id": [1, 3], "name": ["A", "c"]})
+    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
+    row = changes(dest, TABLE)[-1]
+    assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == ([3], [2], [1])
+    columns = ("inserted_bbox", "deleted_bbox", "updated_bbox_previous", "updated_bbox_current")
+    assert [row[c] for c in columns] == [None] * 4
+
+
+def test_change_log_bboxes_added_to_old_log(dest, download):
+    # a change log written before the bbox columns existed: its rows get nulls,
+    # new rows the bounding boxes
+    download.data = {TABLE: gdf([1, 2], ["a", "b"], geoms=[Point(1, 1), Point(2, 2)])}
+    run(dest, download, tables=[TABLE])
+    download.data[TABLE] = gdf([1, 2], ["A", "b"], geoms=[Point(1, 1), Point(2, 2)])
+    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
+    log_table = read_table(dest, TABLE, "changes.parquet")
+    old = log_table.drop_columns([c for c in log_table.column_names if "bbox" in c])
+    buf = io.BytesIO()
+    pq.write_table(old.replace_schema_metadata(log_table.schema.metadata), buf)
+    dest.put(buf.getvalue(), TABLE, "changes.parquet")
+
+    download.data[TABLE] = gdf([1], ["A"], geoms=[Point(1, 1)])
+    assert run(dest, download, now=NOW + timedelta(days=14), tables=[TABLE]) == {}
+    rows = changes(dest, TABLE)
+    assert [r["kind"] for r in rows] == ["initial", "changed", "changed"]
+    assert rows[1]["updated_keys"] == [1] and rows[1]["updated_bbox_previous"] is None
+    assert rows[2]["deleted_keys"] == [2] and rows[2]["deleted_bbox"] == [bbox(2, 2)]
+
+
 def test_duplicates_allowed(dest, download):
     # two records with the same hashed values can't be paired between files:
     # the first is compared, the second only counted

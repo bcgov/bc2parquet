@@ -106,6 +106,7 @@ The change log: one row per `initial`, `metadata` or `changed` check.
 | `previous_*`, `current_*` | | `content_hash`, `schema_hash`, `feature_count` and `downloaded` of the two files |
 | `inserted`, `deleted`, `updated`, `unchanged` | int64 | record counts (`changed` only) |
 | `inserted_keys`, `deleted_keys`, `updated_keys` | list\<key\> | keys of the changed records |
+| `inserted_bbox`, `deleted_bbox`, `updated_bbox_previous`, `updated_bbox_current` | list\<struct\> | bounding box (`xmin`, `ymin`, `xmax`, `ymax`, EPSG:3005) of each record in the key list: where inserted records are, where deleted records were, and both for updated records. Null for a record without geometry, and for tables without geometry |
 | `duplicates`, `duplicate_keys_previous`, `duplicate_keys_current` | | records not compared (`allow_duplicates` only) |
 | `columns_added`, `columns_removed` | list\<string\> | |
 | `columns_retyped` | string | JSON: `{column: [previous type, new type]}` |
@@ -120,7 +121,7 @@ The change log: one row per `initial`, `metadata` or `changed` check.
 
 ## `changes.json`
 
-The change log without the key lists, as JSON.
+The change log without the key and bounding box lists, as JSON.
 
 ## Finding changed records
 
@@ -158,6 +159,18 @@ WHERE stream_crossing_id IN (
 );
 ```
 
+Where records were deleted (each key's bounding box is in the same position in its list,
+so unnest them together):
+
+```sql
+INSTALL spatial; LOAD spatial;
+SELECT _commit_timestamp, id, ST_MakeEnvelope(bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax) AS area
+FROM (
+    SELECT _commit_timestamp, unnest(deleted_keys) AS id, unnest(deleted_bbox) AS bbox
+    FROM 'changes.parquet'
+);
+```
+
 For a generated key of attribute columns (`_bcdata_key`), match with DuckDB's
 `json_array()` of the `hash_columns`:
 
@@ -168,6 +181,7 @@ WHERE json_array(forest_file_id, map_block_id, amendment_id, ml_type_code, life_
   IN (SELECT unnest(updated_keys) FROM 'changes.parquet');
 ```
 
-- Deleted records aren't in the target file, only their keys are logged.
+- Deleted records aren't in the target file: only their keys and bounding boxes are logged.
+- Rows logged before the bounding box columns were added (December 2026) have none.
 - Hashed keys (`_bcdata_hash_key`) can't be looked up in the target file.
 - Check `rekeyed` before comparing keys across changes.
