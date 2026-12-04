@@ -58,13 +58,10 @@ from pathlib import Path
 
 import bcdata
 import duckdb
-import geoarrow.pyarrow as ga
 import geopandas
-import numpy
 import pandas
 import pyarrow
 import pyarrow.parquet as pq
-import shapely
 from bcdata.parquet import ZSTD_LEVEL, DownloadCheckError
 
 import filesource
@@ -82,8 +79,7 @@ CONFIG_PATH = Path(__file__).resolve().parent / "replication.toml"
 DEST_ENV = "BC2PARQUET_DEST"
 
 # the mirror's index of tables, also the script's state (last check of each table)
-# the change log and change records files are compressed as bcdata.to_parquet
-# compresses the mirror files
+# the change log is compressed as bcdata.to_parquet compresses the mirror files
 PARQUET_COMPRESSION = {"compression": "zstd", "compression_level": ZSTD_LEVEL}
 
 MANIFEST = "manifest.json"
@@ -145,7 +141,6 @@ SCHEDULE_TOLERANCE = timedelta(hours=12)
 
 FIELDS = {
     "schedule",
-    "keep_change_records",
     "hash_columns",
     "ignore_columns",
     "allow_duplicates",
@@ -171,7 +166,7 @@ SOURCE_FIELDS = {
     "partition_tables",
 }
 GEOMETRY_COLUMN = "geometry"
-# names of the generated key column, in the diff and change records only: the values
+# names of the generated key column, in the diff only: the values
 # of the key columns as a JSON array (eg ["W0010","D",9]), or, for a key that includes
 # the geometry, a fit_changedetector hash
 VALUE_KEY = "_bcdata_key"
@@ -256,9 +251,8 @@ def load_config(text=None, table_metadata=None):
                 f"{table}: schedule must be one of {list(SCHEDULES)}, "
                 f"got {fields.get('schedule')!r}"
             )
-        for flag in ("keep_change_records", "rekey"):
-            if not isinstance(fields.get(flag, False), bool):
-                raise ConfigError(f"{table}: {flag} must be true or false")
+        if not isinstance(fields.get("rekey", False), bool):
+            raise ConfigError(f"{table}: rekey must be true or false")
         if "source" in fields:
             primary_key = _check_source_fields(table, fields)
         else:
@@ -620,59 +614,6 @@ def read_bcdata_metadata(source):
     return json.loads(raw)
 
 
-# ---------------------------------------------------------------------------
-# change records files: GeoParquet 2.0, the geometry encoded as bcdata.to_parquet
-# encodes it (native Parquet GEOMETRY type, CRS as PROJJSON, "geo" metadata)
-# ---------------------------------------------------------------------------
-
-
-def write_geodataframe(gdf, path):
-    """Write a GeoDataFrame to a GeoParquet 2.0 file in its current row order, in one
-    row group (geopandas' to_parquet writes GeoParquet 1.1, without the native type)"""
-    name = gdf.geometry.name
-    if gdf.crs is None:
-        raise ValueError("GeoDataFrame has no CRS")
-    geoms = numpy.asarray(gdf.geometry, dtype=object)
-    present = ~(shapely.is_missing(geoms) | shapely.is_empty(geoms))
-    types, bbox = filesource.geometry_summary(geoms, present)
-    geometry_types = sorted(types)
-    if bbox is not None:
-        bbox = [float(v) for v in bbox]
-    crs_json = gdf.crs.to_json_dict()
-    geom_type = ga.wkb().with_crs(json.dumps(crs_json))
-    wkb = pyarrow.array(shapely.to_wkb(geoms).tolist(), type=pyarrow.binary())
-    column = {"encoding": "WKB", "crs": crs_json, "geometry_types": geometry_types}
-    # bbox is optional, but must have 4 (or 6) values: left out when there are no geometries
-    if bbox is not None:
-        column["bbox"] = bbox
-    geo = {
-        "version": filesource.GEOPARQUET_VERSION,
-        "primary_column": name,
-        "columns": {name: column},
-    }
-    # dropping the geometry column leaves a plain pandas DataFrame
-    table = pyarrow.Table.from_pandas(gdf.drop(columns=name), preserve_index=False)
-    table = table.add_column(
-        list(gdf.columns).index(name),
-        pyarrow.field(name, geom_type),
-        pyarrow.ExtensionArray.from_storage(geom_type, wkb),
-    )
-    # drop pandas' schema metadata, keep only the geo key
-    pq.write_table(
-        table.replace_schema_metadata({"geo": json.dumps(geo)}), path, **PARQUET_COMPRESSION
-    )
-
-
-def write_records(changes, path):
-    """Write changed records: GeoParquet 2.0 like the mirror files, or plain Parquet
-    for a table without a geometry"""
-    if isinstance(changes, geopandas.GeoDataFrame):
-        write_geodataframe(changes, path)
-        return
-    table = pyarrow.Table.from_pandas(changes, preserve_index=False)
-    pq.write_table(table.replace_schema_metadata(None), path, **PARQUET_COMPRESSION)
-
-
 def mirror_parts(table):
     """Path of a table's mirror file in the destination"""
     return (table, f"{table}.parquet")
@@ -873,38 +814,14 @@ def add_key(fcd, df, keys):
     return df.drop(columns=list(numeric.values())), n_dropped
 
 
-# _change_type values, following the Delta Lake change data feed convention. The
-# number orders the rows of a change file: by type, then key, then preimage first
-CHANGE_TYPE_ORDER = {
-    "insert": (0, 0),
-    "delete": (1, 0),
-    "update_preimage": (2, 0),
-    "update_postimage": (2, 1),
-}
-
-
-def _change_rows(df, mask, change_type):
-    rows = df[mask].copy()
-    rows["_change_type"] = change_type
-    return rows
-
-
 def _key_list(values):
     """Sorted key values as Python values"""
     return [v.item() if hasattr(v, "item") else v for v in sorted(values)]
 
 
-def diff_files(path_a, path_b, keys, timestamp=None, records=True):
-    """Diff two mirror files, returning (summary dict, changed records or None).
-
-    The summary has the change log's counts and keys columns. Changed records are
-    only assembled if records is true.
-
-    keys is the table's KeyConfig. Changed records are full rows from the two files,
-    laid out as a Delta Lake change data feed: the table's columns plus _change_type
-    and _commit_timestamp. An inserted record is its current row (insert), a deleted
-    record its previous row (delete), and an updated record both (update_preimage,
-    update_postimage).
+def diff_files(path_a, path_b, keys):
+    """Diff two mirror files, returning a summary dict: the change log's counts and
+    keys columns. keys is the table's KeyConfig.
 
     With allow_duplicates, records sharing a generated key with an earlier record in
     the same file can't be paired between files. As in fit_changedetector, the first
@@ -948,42 +865,6 @@ def diff_files(path_a, path_b, keys, timestamp=None, records=True):
     dup_a = df_a[key].duplicated(keep="first")
     dup_b = df_b[key].duplicated(keep="first")
 
-    changes = None
-    parts = []
-    if records:
-        # columns whose type changed in a way that can't be compared are written as
-        # text, so the previous and current rows fit one schema
-        for c in incomparable:
-            df_a[c] = df_a[c].astype("string")
-            df_b[c] = df_b[c].astype("string")
-        parts = [
-            _change_rows(df_b, ~dup_b & df_b[key].isin(new), "insert"),
-            _change_rows(df_a, ~dup_a & df_a[key].isin(deleted), "delete"),
-            _change_rows(df_a, ~dup_a & df_a[key].isin(modified), "update_preimage"),
-            _change_rows(df_b, ~dup_b & df_b[key].isin(modified), "update_postimage"),
-        ]
-        parts = [p for p in parts if len(p)]
-    if parts:
-        spatial = is_spatial(path_a) or is_spatial(path_b)
-        # current columns first, then any only in the previous file
-        columns = list(
-            dict.fromkeys([*df_b.columns, *df_a.columns, "_change_type", "_commit_timestamp"])
-        )
-        changes = geopandas.GeoDataFrame(
-            pandas.concat(parts, ignore_index=True), geometry=GEOMETRY_COLUMN, crs=df_b.crs
-        )
-        changes["_commit_timestamp"] = pandas.Timestamp(timestamp or datetime.now(tz=UTC))
-        changes = changes[[c for c in columns if c in changes.columns]]
-        # keep the two rows of each updated record together, preimage first
-        order = changes["_change_type"].map(CHANGE_TYPE_ORDER)
-        changes = (
-            changes.assign(_group=order.str[0], _image=order.str[1])
-            .sort_values(["_group", key, "_image"], kind="stable")
-            .drop(columns=["_group", "_image"])
-        )
-        if not spatial:  # the empty geometry read_snapshot added
-            changes = pandas.DataFrame(changes.drop(columns=GEOMETRY_COLUMN))
-
     # records (not rows): an updated record is counted once. Generated keys are
     # fit_changedetector hashes of hash_columns
     summary = {
@@ -1006,7 +887,7 @@ def diff_files(path_a, path_b, keys, timestamp=None, records=True):
         # by file, so the two lists add up to duplicates
         summary["duplicate_keys_previous"] = _key_list(df_a.loc[dup_a, key])
         summary["duplicate_keys_current"] = _key_list(df_b.loc[dup_b, key])
-    return summary, changes
+    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -1066,9 +947,6 @@ def change_log_schema(key_type):
             ("partitions_added", strings),
             ("partitions_removed", strings),
             ("partitions_changed", strings),
-            # path of the changed records, relative to the table's folder
-            # (keep_change_records only)
-            ("records_file", string),
             ("bcdata_version", string),
             ("fit_changedetector_version", string),
         ]
@@ -1182,7 +1060,6 @@ def write_change_log(log_table, local_path, partitions=None):
     last_change = {
         "content_hash": last.get("current_content_hash"),
         "downloaded": last.get("current_downloaded"),
-        "records_file": last.get("records_file"),
     }
     if partitions is not None:
         last_change["partitions"] = partitions
@@ -1386,17 +1263,15 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
         # a change logged by a run that failed before uploading its mirror file:
         # drop it, it's compared again below
         change_log = None
-        dropped = None  # the dropped row's records file
         log_footer = dest.read_footer(*change_log_parts(table))
         trimmed = bool(log_footer) and not is_published(last_change(log_footer[0]), previous_meta)
         if trimmed:
-            change_log, dropped = drop_last_change(dest, table, tmpdir)
+            change_log = drop_last_change(dest, table, tmpdir)
 
         def save_trimmed_log():
             # the log without the dropped row, when no row is added to it
             if trimmed:
                 upload_change_log(dest, table, change_log, tmpdir)
-                delete_records_file(dest, table, dropped)
 
         if previous_meta and not trimmed and source_unchanged(dest, table, download):
             log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
@@ -1457,7 +1332,6 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
         rekeyed = check_key(table, keys, change_log, fields.get("rekey", False))
 
         row = change_row(now, keys, rekeyed, previous_meta, new_meta, changed_metadata)
-        changes = None
         if previous_meta is None:
             log.info(f"{table}: initial load ({new_meta['feature_count']} features)")
             row["kind"] = "initial"
@@ -1473,13 +1347,7 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             dest.download(previous_path, *mirror_parts(table))
             row["kind"] = "changed"
             columns = schema_changes(previous_path, new_path)
-            summary, changes = diff_files(
-                previous_path,
-                new_path,
-                keys,
-                timestamp=now,
-                records=fields.get("keep_change_records", False),
-            )
+            summary = diff_files(previous_path, new_path, keys)
             row.update(summary)
             row["columns_added"] = columns["added"]
             row["columns_removed"] = columns["removed"]
@@ -1489,8 +1357,7 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             counts = {k: summary[k] for k in ("inserted", "deleted", "updated", "duplicates")}
             log.info(f"{table}: changed {counts}")
 
-        log_change(dest, table, tmpdir, change_log, row, changes, key_type(new_path, keys))
-        delete_records_file(dest, table, dropped)
+        log_change(dest, table, tmpdir, change_log, row, key_type(new_path, keys))
         # the mirror file last, so every uploaded mirror file has a change log row
         uploaded = dest.upload(new_path, *mirror_parts(table))
         entry.update(describe_file(table, pq.read_metadata(new_path)))
@@ -1521,24 +1388,13 @@ def change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed):
     return row
 
 
-def log_change(dest, table, tmpdir, change_log, row, changes, key_type, partitions=None):
-    """Add row to the change log (None: a new log) and upload, in order: the change
-    records file (if changes isn't None), the log, and changes.json. Callers upload
-    the mirror file(s) after this.
-
-    Everything is written locally first, so a failure doesn't leave a records file
-    the log doesn't list. partitions: see write_change_log.
+def log_change(dest, table, tmpdir, change_log, row, key_type, partitions=None):
+    """Add row to the change log (None: a new log) and upload it and changes.json.
+    Callers upload the mirror file(s) after this. partitions: see write_change_log.
     """
-    records_local = None
-    if changes is not None:
-        row["records_file"] = f"changes/{row['_commit_timestamp']:%Y%m%dT%H%M%SZ}.parquet"
-        records_local = os.path.join(tmpdir, "records.parquet")
-        write_records(changes, records_local)
     log_local = os.path.join(tmpdir, "change_log.parquet")
     schema = change_log_schema(key_type)
     log_table = append_change_log(change_log, row, schema, log_local, partitions)
-    if records_local:
-        dest.upload(records_local, table, *row["records_file"].split("/"))
     dest.upload(log_local, *change_log_parts(table))
     dest.write_json(change_summary(table, log_table), *change_summary_parts(table), sort_keys=False)
 
@@ -1553,19 +1409,14 @@ def upload_change_log(dest, table, log_table, tmpdir):
 
 def drop_last_change(dest, table, tmpdir):
     """The table's change log without its last row, which describes a mirror file
-    that was never uploaded, and that row's records file (or None)"""
+    that was never uploaded"""
     change_log = read_change_log(dest, table, os.path.join(tmpdir, "change_log_previous.parquet"))
     last = change_log.slice(change_log.num_rows - 1).to_pylist()[0]
     log.warning(
         f"{table}: dropping the change logged at {last['_commit_timestamp'].isoformat()}, "
         "its mirror file was never uploaded"
     )
-    return change_log.slice(0, change_log.num_rows - 1), last.get("records_file")
-
-
-def delete_records_file(dest, table, records_file):
-    if records_file:
-        dest.delete(table, *records_file.split("/"))
+    return change_log.slice(0, change_log.num_rows - 1)
 
 
 def describe_mirror_file(table, footer, head):
@@ -1738,12 +1589,11 @@ def _add_summaries(total, summary):
     return total
 
 
-def diff_partitions(table, dest, mirror, new, keys, tmpdir, now, records):
+def diff_partitions(table, dest, mirror, new, keys, tmpdir):
     """Diff the partitions that differ between the mirror ({partition: manifest
     fields}) and the download ({partition: local path}), returning (summary,
-    changed records or None, {partition: content_hash or None} of the partitions
-    changed)"""
-    total, frames, changed = {}, [], {}
+    {partition: content_hash or None} of the partitions changed, column changes)"""
+    total, changed = {}, {}
     columns = None
     unchanged = 0  # records of the partitions not diffed (unchanged)
     for name in sorted(set(mirror) | set(new)):
@@ -1762,33 +1612,19 @@ def diff_partitions(table, dest, mirror, new, keys, tmpdir, now, records):
             _empty_like(new_path, previous_path)
         elif columns is None:
             columns = schema_changes(previous_path, new_path)
-        summary, changes = diff_files(previous_path, new_path, keys, timestamp=now, records=records)
+        summary = diff_files(previous_path, new_path, keys)
         log.info(
             f"{table} {name}: "
             + str({k: summary[k] for k in ("inserted", "deleted", "updated", "duplicates")})
         )
         _add_summaries(total, summary)
-        if changes is not None:
-            frames.append(changes)
         os.remove(previous_path)
-    changes = None
-    if frames:
-        changes = pandas.concat(frames, ignore_index=True)
-        if isinstance(frames[0], geopandas.GeoDataFrame):
-            changes = geopandas.GeoDataFrame(changes, geometry=GEOMETRY_COLUMN, crs=frames[0].crs)
-    if changes is not None:
-        order = changes["_change_type"].map(CHANGE_TYPE_ORDER)
-        changes = (
-            changes.assign(_group=order.str[0], _image=order.str[1])
-            .sort_values(["_group", keys.column, "_image"], kind="stable")
-            .drop(columns=["_group", "_image"])
-        )
     total["unchanged"] += unchanged
     for name in ("inserted_keys", "deleted_keys", "updated_keys"):
         total[name] = sorted(total[name])
     total["data_changed"] = bool(total["inserted"] or total["deleted"] or total["updated"])
     columns = columns or {"added": [], "removed": [], "retyped": {}}
-    return total, changes, changed, columns
+    return total, changed, columns
 
 
 def check_partition_schemas(table, paths):
@@ -1903,8 +1739,8 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
                 raise PartialUploadError(
                     f"{table}: a failed run left partitions {sorted(unpublished)} "
                     "unuploaded, and the source has changed since. The change log's last "
-                    "row doesn't match the mirror: delete that row (and its records "
-                    "file) and the partitions it changed, then check the table again"
+                    "row doesn't match the mirror: delete that row and the partitions "
+                    "it changed, then check the table again"
                 )
             # the source is as logged: upload the rest
             log.warning(
@@ -1929,23 +1765,13 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         rekeyed = check_key(table, keys, change_log, fields.get("rekey", False))
         metadata_changed = [] if previous_meta else None
         row = change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed)
-        changes = None
         if previous_meta is None:
             log.info(f"{table}: initial load ({new_meta['feature_count']} features)")
             row.update(kind="initial", data_changed=True)
             changed = {name: p["content_hash"] for name, p in new_parts.items()}
         else:
             row["kind"] = "changed"
-            summary, changes, changed, columns = diff_partitions(
-                table,
-                dest,
-                mirror,
-                new,
-                keys,
-                tmpdir,
-                now,
-                fields.get("keep_change_records", False),
-            )
+            summary, changed, columns = diff_partitions(table, dest, mirror, new, keys, tmpdir)
             row.update(summary)
             row["columns_added"] = columns["added"]
             row["columns_removed"] = columns["removed"]
@@ -1959,7 +1785,7 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
             log.info(f"{table}: changed {counts} in {len(changed)} partitions")
 
         key = key_type(next(iter(new.values())), keys)
-        log_change(dest, table, tmpdir, change_log, row, changes, key, partitions=changed)
+        log_change(dest, table, tmpdir, change_log, row, key, partitions=changed)
         partitions = upload_partitions(changed)
         result.update(describe_partitioned(table, partitions, fields.get("primary_key")))
         result.update(status=row["kind"], changed=now.isoformat(timespec="seconds"))
@@ -2018,7 +1844,7 @@ def write_manifest(dest, manifest, now):
 
 def run(dest, config, tables=None, force=False, now=None, download=None, table_metadata=None):
     """Replicate due tables, returning {table: error message} for tables that failed"""
-    # whole seconds, so the records file name and _commit_timestamp match
+    # whole seconds, as the change log stores _commit_timestamp
     now = (now or datetime.now(tz=UTC)).replace(microsecond=0)
     selected = tables or sorted(config)
     unknown = sorted(set(selected) - set(config))
