@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # update uv.lock only, not the lower bounds in pyproject.toml. The replicate jobs
+    # run with uv.lock (uv sync --locked), so these updates change what replication
+    # runs with: check that bcdata, fit_changedetector, duckdb or pyarrow changes don't
+    # change the files written or the changes detected
+    versioning-strategy: "lockfile-only"
+    groups:
+      python:
+        patterns: ["*"]
+  # updates .github/workflows/actions.lock too
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]
