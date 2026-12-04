@@ -78,10 +78,10 @@ log = logging.getLogger("replicate")
 CONFIG_PATH = Path(__file__).resolve().parent / "replication.toml"
 DEST_ENV = "BC2PARQUET_DEST"
 
-# the mirror's index of tables, also the script's state (last check of each table)
 # the change log is compressed as bcdata.to_parquet compresses the mirror files
 PARQUET_COMPRESSION = {"compression": "zstd", "compression_level": ZSTD_LEVEL}
 
+# the mirror's index of tables, also the script's state (last check of each table)
 MANIFEST = "manifest.json"
 # the manifest's JSON Schema, published beside it
 MANIFEST_SCHEMA = "manifest.schema.json"
@@ -139,6 +139,9 @@ SCHEDULES = {
 # after the start of one run is still due at the start of the run one interval later
 SCHEDULE_TOLERANCE = timedelta(hours=12)
 
+# the fields a table's entry in replication.toml may have (load_config rejects
+# others). The first five apply to every table; the rest are SOURCE_FIELDS, plus
+# "source" itself, whose presence makes the table a file source
 FIELDS = {
     "schedule",
     "hash_columns",
@@ -155,7 +158,7 @@ FIELDS = {
     "partition_tables",
     "catalogue",
 }
-# fields that only file sources have
+# fields that only file sources have (a subset of FIELDS)
 SOURCE_FIELDS = {
     "catalogue",
     "source_table",
@@ -191,7 +194,8 @@ class RekeyError(ValueError):
 
 
 class PartialUploadError(RuntimeError):
-    pass
+    """A failed run logged a partitioned table's change but didn't upload all its
+    partitions, and the source has changed since, so the upload can't be finished"""
 
 
 class CatalogueMissingError(RuntimeError):
@@ -819,9 +823,24 @@ def _key_list(values):
     return [v.item() if hasattr(v, "item") else v for v in sorted(values)]
 
 
+def _bboxes(df, key, keys):
+    """{key: [xmin, ymin, xmax, ymax] or None (no geometry)} of the records of df
+    with the given keys. Each key must be on one record of df: with duplicates, the
+    last record's box would be returned, so callers pass the first record per key"""
+    rows = df[df[key].isin(keys)]
+    bounds = rows.geometry.bounds.to_numpy()
+    return {
+        (k.item() if hasattr(k, "item") else k): (None if pandas.isna(b).any() else b.tolist())
+        for k, b in zip(rows[key], bounds)
+    }
+
+
 def diff_files(path_a, path_b, keys):
     """Diff two mirror files, returning a summary dict: the change log's counts and
-    keys columns. keys is the table's KeyConfig.
+    keys columns, plus "bboxes" (not a change log column): the bounding box of each
+    changed record, {change: {key: box}}, or None for a table without geometry.
+    log_change turns "bboxes" into the bbox columns (see BBOX_COLUMNS). keys is the
+    table's KeyConfig.
 
     With allow_duplicates, records sharing a generated key with an earlier record in
     the same file can't be paired between files. As in fit_changedetector, the first
@@ -864,6 +883,17 @@ def diff_files(path_a, path_b, keys):
         modified |= set(diff[t][key])
     dup_a = df_a[key].duplicated(keep="first")
     dup_b = df_b[key].duplicated(keep="first")
+    bboxes = None
+    if is_spatial(path_a) or is_spatial(path_b):
+        # the previous location of deleted records, the current location of inserted
+        # ones, and both for updated records (the first record with each key, as
+        # compared)
+        bboxes = {
+            "inserted": _bboxes(df_b[~dup_b], key, new),
+            "deleted": _bboxes(df_a[~dup_a], key, deleted),
+            "updated_previous": _bboxes(df_a[~dup_a], key, modified),
+            "updated_current": _bboxes(df_b[~dup_b], key, modified),
+        }
 
     # records (not rows): an updated record is counted once. Generated keys are
     # fit_changedetector hashes of hash_columns
@@ -881,6 +911,7 @@ def diff_files(path_a, path_b, keys):
         "dropped_null_geometry_previous": dropped["previous"],
         "dropped_null_geometry_current": dropped["current"],
         "fit_changedetector_version": fcd.__version__,
+        "bboxes": bboxes,
     }
     if keys.allow_duplicates:
         # one key per record not compared (only the first record with a key is),
@@ -899,6 +930,7 @@ def change_log_schema(key_type):
     """Schema of a table's change log, given the arrow type of its key"""
     string, count, flag = pyarrow.string(), pyarrow.int64(), pyarrow.bool_()
     keys, strings = pyarrow.list_(key_type), pyarrow.list_(string)
+    bboxes = pyarrow.list_(BBOX_TYPE)
     return pyarrow.schema(
         [
             ("_commit_timestamp", pyarrow.timestamp("s", tz="UTC")),
@@ -925,6 +957,14 @@ def change_log_schema(key_type):
             ("inserted_keys", keys),
             ("deleted_keys", keys),
             ("updated_keys", keys),
+            # the bounding box (EPSG:3005) of each record in the keys list of the same
+            # change: inserted_keys (current location), deleted_keys (previous
+            # location) and updated_keys (both). Null where a record has no geometry,
+            # and for tables without geometry
+            ("inserted_bbox", bboxes),
+            ("deleted_bbox", bboxes),
+            ("updated_bbox_previous", bboxes),
+            ("updated_bbox_current", bboxes),
             ("duplicate_keys_previous", keys),  # allow_duplicates only
             ("duplicate_keys_current", keys),
             ("columns_added", strings),
@@ -979,6 +1019,52 @@ KEY_LIST_COLUMNS = (
     "duplicate_keys_previous",
     "duplicate_keys_current",
 )
+
+
+# change log columns holding bounding boxes, one for each key in a KEY_LIST_COLUMNS list
+BBOX_TYPE = pyarrow.struct([(n, pyarrow.float64()) for n in ("xmin", "ymin", "xmax", "ymax")])
+# How each bbox column is built. The two values are:
+# - the key list column: the bbox list has one box per key in it, in the same order,
+#   so deleted_bbox[i] is the box of the record with key deleted_keys[i]
+# - the name of the {key: box} dict in diff_files()' "bboxes" that the boxes come from
+# Updated records have two boxes, from the previous and the current file, so
+# updated_keys has two bbox columns.
+#
+# For example, record 3 deleted and record 2 moved, with diff_files() returning
+#   "bboxes": {"inserted": {},
+#              "deleted": {3: [10.0, 10.0, 12.0, 12.0]},
+#              "updated_previous": {2: [0.0, 0.0, 1.0, 1.0]},
+#              "updated_current": {2: [5.0, 5.0, 6.0, 6.0]}}
+# the change log row gets
+#   deleted_keys = [3]
+#   deleted_bbox = [{"xmin": 10.0, "ymin": 10.0, "xmax": 12.0, "ymax": 12.0}]
+#   updated_keys = [2]
+#   updated_bbox_previous = [{"xmin": 0.0, "ymin": 0.0, "xmax": 1.0, "ymax": 1.0}]
+#   updated_bbox_current = [{"xmin": 5.0, "ymin": 5.0, "xmax": 6.0, "ymax": 6.0}]
+BBOX_COLUMNS = {
+    "inserted_bbox": ("inserted_keys", "inserted"),
+    "deleted_bbox": ("deleted_keys", "deleted"),
+    "updated_bbox_previous": ("updated_keys", "updated_previous"),
+    "updated_bbox_current": ("updated_keys", "updated_current"),
+}
+
+
+def bbox_columns(row):
+    """The BBOX_COLUMNS of a change log row, from its key lists and the "bboxes" a
+    diff returned ({change: {key: bbox}}, or None for a table without geometry):
+    each list has a bounding box for each key, in the same order"""
+    bboxes = row.pop("bboxes", None)
+    columns = {}
+    for column, (keys_column, change) in BBOX_COLUMNS.items():
+        if bboxes is None or row.get(keys_column) is None:
+            columns[column] = None
+            continue
+        found = bboxes[change]
+        columns[column] = [
+            dict(zip(("xmin", "ymin", "xmax", "ymax"), found[k])) if found.get(k) else None
+            for k in row[keys_column]
+        ]
+    return columns
 
 
 def _keys_as_strings(log_table):
@@ -1119,8 +1205,10 @@ def _json_value(value):
 
 
 def change_summary(table, log_table):
-    """The change log without its key columns, as a JSON-serializable dict"""
-    columns = [c for c in log_table.column_names if c not in KEY_LIST_COLUMNS]
+    """The change log without its key and bounding box columns, as a JSON-serializable
+    dict"""
+    per_record = set(KEY_LIST_COLUMNS) | set(BBOX_COLUMNS)
+    columns = [c for c in log_table.column_names if c not in per_record]
     changes = []
     for row in log_table.select(columns).to_pylist():
         row = {k: _json_value(v) for k, v in row.items()}
@@ -1393,6 +1481,8 @@ def log_change(dest, table, tmpdir, change_log, row, key_type, partitions=None):
     Callers upload the mirror file(s) after this. partitions: see write_change_log.
     """
     log_local = os.path.join(tmpdir, "change_log.parquet")
+    row = dict(row)  # bbox_columns replaces the diff's "bboxes" with the bbox columns
+    row.update(bbox_columns(row))
     schema = change_log_schema(key_type)
     log_table = append_change_log(change_log, row, schema, log_local, partitions)
     dest.upload(log_local, *change_log_parts(table))
@@ -1577,6 +1667,11 @@ def _empty_like(path, out_path):
 
 
 def _add_summaries(total, summary):
+    """Add one partition's diff_files summary to the total of a partitioned table's
+    summaries, returning the total. Values are combined by type: booleans are OR'd
+    (checked before integers, as bool is a subclass of int), integers summed, lists
+    joined without duplicates (the caller sorts the key lists), and "bboxes" merged
+    for each change; other values keep the last partition's value"""
     for name, value in summary.items():
         if isinstance(value, bool):
             total[name] = total.get(name, False) or value
@@ -1584,6 +1679,12 @@ def _add_summaries(total, summary):
             total[name] = total.get(name, 0) + value
         elif isinstance(value, list):
             total[name] = list(dict.fromkeys([*total.get(name, []), *value]))
+        elif name == "bboxes":
+            if value is not None:
+                merged = total.get(name) or {}
+                total[name] = {c: {**merged.get(c, {}), **v} for c, v in value.items()}
+            else:
+                total.setdefault(name, None)
         else:
             total[name] = value
     return total
