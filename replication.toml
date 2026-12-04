@@ -404,6 +404,17 @@ columns = [
 ]
 column_types = { watershed_feature_id = "int32", watershed_group_id = "int32" }
 
+# ParcelMap BC parcel fabric. Also on the WFS, but the file is much quicker to download
+# (348 MB zip, 2,503,727 polygons on 2026-12-03). The schema matches the WFS table's, so
+# the BCGW name is used. The source is updated weekly. Tested locally 2026-12-03: 273 MB
+# file; initial load 1 minute, peak memory 4.9 GB; compare 1.5 minutes, peak memory
+# 13.4 GB
+["whse_cadastre.pmbc_parcel_fabric_poly_svw"]
+schedule = "weekly"
+catalogue = "whse_cadastre.pmbc_parcel_fabric_poly_svw"
+source = "https://pub.data.gov.bc.ca/datasets/4cf233c2-f020-4f7a-9b87-1923252fbc24/pmbc_parcel_fabric_poly_svw.zip"
+primary_key = "parcel_fabric_poly_id"
+
 # Digital Road Atlas: the public portion of the password protected distribution
 # (as smnorris/bcfishpass jobs/replicate_dra). Its schema differs from the BCGW's
 # WHSE_BASEMAPPING.TRANSPORT_LINE (which isn't on the WFS), so the tables are

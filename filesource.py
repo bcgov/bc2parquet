@@ -26,7 +26,6 @@ WFS client, with no public writer for other sources).
 """
 
 import hashlib
-import io
 import json
 import logging
 import os
@@ -46,6 +45,10 @@ import requests
 from bcdata.parquet import ZSTD_LEVEL
 
 log = logging.getLogger("replicate.filesource")
+
+# GDAL's /vsicurl (sources read in place, for checks) starts with a HEAD request, which
+# some servers (eg pub.data.gov.bc.ca) answer with 404: use GET requests only
+pyogrio.set_gdal_config_options({"CPL_VSIL_CURL_USE_HEAD": "NO"})
 
 # the same key as bcdata.to_parquet's, so every mirror file is read alike (the
 # GeoParquet "geo" metadata's creator names the writer)
@@ -105,57 +108,18 @@ def source_info(source):
     """Identify the current version of a source without downloading it: its ETag
     and Last-Modified (a local file: its size and modification time)"""
     if _is_url(source):
-        r = requests.head(source, timeout=HTTP_TIMEOUT, allow_redirects=True)
-        r.raise_for_status()
-        return {"etag": r.headers.get("ETag"), "last_modified": r.headers.get("Last-Modified")}
+        # a GET for the first byte, not a HEAD: some servers (eg pub.data.gov.bc.ca)
+        # answer HEAD with 404. The body isn't read
+        with requests.get(
+            source, headers={"Range": "bytes=0-0"}, stream=True, timeout=HTTP_TIMEOUT
+        ) as r:
+            r.raise_for_status()
+            return {"etag": r.headers.get("ETag"), "last_modified": r.headers.get("Last-Modified")}
     stat = os.stat(_local_path(source))
     return {
         "etag": f"{stat.st_size}-{stat.st_mtime_ns}",
         "last_modified": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
     }
-
-
-class _HTTPRangeFile(io.RawIOBase):
-    """A remote file read with HTTP range requests, for zipfile to list a remote zip
-    (it reads only the central directory at the end of the file)"""
-
-    def __init__(self, url):
-        self.url = url
-        r = requests.head(url, timeout=HTTP_TIMEOUT, allow_redirects=True)
-        r.raise_for_status()
-        if "Content-Length" not in r.headers:
-            raise SourceError(f"{url}: no Content-Length, can't be read in place")
-        self.size = int(r.headers["Content-Length"])
-        self.pos = 0
-
-    def readable(self):
-        return True
-
-    def seekable(self):
-        return True
-
-    def tell(self):
-        return self.pos
-
-    def seek(self, offset, whence=io.SEEK_SET):
-        base = {io.SEEK_SET: 0, io.SEEK_CUR: self.pos, io.SEEK_END: self.size}[whence]
-        self.pos = base + offset
-        return self.pos
-
-    def readinto(self, buffer):
-        end = min(self.pos + len(buffer), self.size)
-        if end <= self.pos:
-            return 0
-        r = requests.get(
-            self.url, headers={"Range": f"bytes={self.pos}-{end - 1}"}, timeout=HTTP_TIMEOUT
-        )
-        r.raise_for_status()
-        if r.status_code != 206:  # the whole file, not the range
-            raise SourceError(f"{self.url}: the server ignores range requests")
-        data = r.content[: end - self.pos]
-        buffer[: len(data)] = data
-        self.pos += len(data)
-        return len(data)
 
 
 # single-file formats GDAL reads, by extension (lowercase)
@@ -187,18 +151,12 @@ def _dataset_name(names, source):
 def remote_gdal_path(source):
     """GDAL path of the dataset in a zip at a URL, read in place (for checks: only
     the parts read are downloaded). Encrypted zips can be listed, not read"""
-    if _is_url(source):
-        with zipfile.ZipFile(_HTTPRangeFile(source)) as zf:
-            return f"/vsizip//vsicurl/{source}/{_dataset_name(zf.namelist(), source)}"
-    with zipfile.ZipFile(_local_path(source)) as zf:
-        return f"/vsizip/{_local_path(source)}/{_dataset_name(zf.namelist(), source)}"
-
-
-def is_encrypted(source):
-    """Whether a zip file's entries are encrypted (need a password)"""
-    opener = _HTTPRangeFile(source) if _is_url(source) else _local_path(source)
-    with zipfile.ZipFile(opener) as zf:
-        return any(i.flag_bits & 0x1 for i in zf.infolist())
+    zip_path = f"/vsizip//vsicurl/{source}" if _is_url(source) else f"/vsizip/{_local_path(source)}"
+    try:
+        names = [n.removeprefix(zip_path + "/") for n in pyogrio.vsi_listtree(zip_path)]
+    except NotADirectoryError:  # GDAL opens a zip holding one file as that file
+        return zip_path
+    return f"{zip_path}/{_dataset_name(names, source)}"
 
 
 class Sources:
