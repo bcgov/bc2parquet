@@ -179,14 +179,24 @@ def test_content_hash_independent_of_download(tmp_path):
         sources = filesource.Sources(str(tmp_path))
         path, _ = sources.open(source)
         out = tmp_path / f"{i}.parquet"
-        filesource.to_parquet(path, "fwa_lakes_poly", out, name=LAKES, provenance={})
+        filesource.to_parquet(
+            path,
+            "fwa_lakes_poly",
+            out,
+            name=LAKES,
+            provenance={},
+            primary_key="waterbody_poly_id",
+        )
         hashes.append(json.loads(pq.read_metadata(out).metadata[b"bcdata"])["content_hash"])
         sources.close()
     assert hashes[0] == hashes[1]
 
 
 def write_table(tmp_path, gdf, layer="FWA_LAKES_POLY", **options):
-    """Write one source table to a parquet file with filesource.to_parquet"""
+    """Write one source table to a parquet file with filesource.to_parquet (keyed on
+    waterbody_poly_id unless hash_columns are given)"""
+    if "hash_columns" not in options:
+        options.setdefault("primary_key", "waterbody_poly_id")
     sources = filesource.Sources(str(tmp_path))
     path, _ = sources.open(write_source(tmp_path / "source", {layer: gdf}))
     out = tmp_path / "out.parquet"
@@ -199,8 +209,8 @@ def write_table(tmp_path, gdf, layer="FWA_LAKES_POLY", **options):
 
 def test_row_order(tmp_path):
     # rows in the order bcdata.parquet writes them: by the Hilbert key of each
-    # geometry's bbox midpoint over BC's extent (equal keys in the source's order),
-    # missing geometries last
+    # geometry's bbox midpoint over BC's extent (equal keys by the primary key, not
+    # the source's order), missing geometries last
     xy = [
         (1500000, 1500000),
         (1000000, 1000000),
@@ -208,7 +218,7 @@ def test_row_order(tmp_path):
         (1500000, 1500000),
         (400000, 1700000),
     ]
-    gdf = lakes(range(1, 6), list("abcde"))
+    gdf = lakes([4, 2, 3, 1, 5], list("abcde"))
     gdf = gdf.set_geometry(
         gpd.GeoSeries([None if x is None else Point(x, y).buffer(10) for x, y in xy], crs=3005)
     )
@@ -216,7 +226,10 @@ def test_row_order(tmp_path):
 
     present = gdf[gdf.geometry.notna()]
     keys = present.geometry.centroid.hilbert_distance(total_bounds=filesource.BC_BOUNDS, level=16)
-    expected = list(present.assign(key=keys).sort_values("key", kind="stable")["WATERBODY_POLY_ID"])
+    expected = list(
+        present.assign(key=keys).sort_values(["key", "WATERBODY_POLY_ID"])["WATERBODY_POLY_ID"]
+    )
+    assert expected.index(1.0) < expected.index(4.0)  # same point, reversed in the source
     expected.append(3.0)
     assert pq.read_table(out)["waterbody_poly_id"].to_pylist() == expected
 
@@ -233,6 +246,137 @@ def test_row_order(tmp_path):
     hasher = filesource.ContentHasher(f["schema_hash"], list(table.schema))
     hasher.update(table)
     assert hasher.hexdigest() == f["content_hash"]
+
+
+def written(out):
+    """(rows, content hash) of a file written by filesource.to_parquet"""
+    meta = pq.read_metadata(out)
+    rows = pq.read_table(out).drop_columns("geometry").to_pylist()
+    return rows, json.loads(meta.metadata[b"bcdata"])["content_hash"]
+
+
+def test_order_independent_of_source(tmp_path):
+    # the same rows in another order in the source: the same file
+    gdf = lakes([1, 2, 3], ["a", "b", "c"])
+    gdf = gdf.set_geometry(gpd.GeoSeries([Point(1000000, 1000000).buffer(10)] * 3, crs=3005))
+    a = written(write_table(tmp_path / "a", gdf))
+    b = written(write_table(tmp_path / "b", gdf.iloc[::-1]))
+    assert a == b
+    assert [r["waterbody_poly_id"] for r in a[0]] == [1, 2, 3]
+
+
+def test_order_hash_columns_with_duplicates(tmp_path):
+    # rows sharing hash_columns values: ordered by their other columns
+    gdf = lakes([1, 2, 3, 4], ["b", "a", "b", "a"])
+    gdf["WATERBODY_POLY_ID"] = 1.0
+    gdf["AREA_HA"] = [2.0, 1.0, 1.0, 2.0]
+    gdf = gdf.set_geometry(gpd.GeoSeries([Point(1000000, 1000000).buffer(10)] * 4, crs=3005))
+    options = {"hash_columns": ["waterbody_poly_id"], "allow_duplicates": True}
+    a = written(write_table(tmp_path / "a", gdf, **options))
+    b = written(write_table(tmp_path / "b", gdf.iloc[::-1], **options))
+    assert a == b
+    assert [(r["gnis_name_1"], r["area_ha"]) for r in a[0]] == [
+        ("a", 1.0),
+        ("a", 2.0),
+        ("b", 1.0),
+        ("b", 2.0),
+    ]
+
+
+def test_no_fid_needed(tmp_path):
+    # a source without an FID column (FlatGeobuf) is ordered by its key
+    gdf = gpd.GeoDataFrame(
+        {"ID": [2, 1]}, geometry=[Point(1000000, 1000000).buffer(10)] * 2, crs=3005
+    )
+    fgb = tmp_path / "lakes.fgb"
+    gdf.to_file(fgb, driver="FlatGeobuf")
+    assert not pyogrio.read_info(fgb)["fid_column"]
+    out = tmp_path / "out.parquet"
+    filesource.to_parquet(str(fgb), "lakes", out, name=LAKES, provenance={}, primary_key="id")
+    assert pq.read_table(out)["id"].to_pylist() == [1, 2]
+
+
+def test_key_needed(tmp_path):
+    with pytest.raises(filesource.SourceError, match="give primary_key or hash_columns"):
+        write_table(tmp_path, lakes([1], ["a"]), primary_key=None)
+
+
+@pytest.mark.parametrize(
+    "names, dataset",
+    [
+        (["FWA_BC.gdb/", "FWA_BC.gdb/a0000001.gdbtable", "FWA_BC.gdb/gdb"], "FWA_BC.gdb"),
+        (["x/TEST.gpkg", "readme.txt"], "x/TEST.gpkg"),
+        (["TEST.fgb", "__MACOSX/._TEST.fgb"], "TEST.fgb"),
+        (["roads.GeoJSON"], "roads.GeoJSON"),
+    ],
+)
+def test_dataset_name(names, dataset):
+    assert filesource._dataset_name(names, "x.zip") == dataset
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["readme.txt"],
+        ["a.gdb/gdb", "b.gpkg"],
+        ["a.shp", "a.shx", "a.dbf"],
+        ["a.gpkg", "b.gpkg"],
+    ],
+)
+def test_dataset_name_not_one(names):
+    with pytest.raises(filesource.SourceError, match="expected one"):
+        filesource._dataset_name(names, "x.zip")
+
+
+def points(ids):
+    return gpd.GeoDataFrame(
+        {"ID": ids, "NAME": [f"n{i}" for i in ids]},
+        geometry=[Point(1000000 + i, 1000000) for i in ids],
+        crs=3005,
+    )
+
+
+# (driver, path of the dataset in the zip, whether it holds several tables)
+FORMATS = {
+    "gpkg": ("GPKG", "data/TEST.gpkg", True),
+    "fgb": ("FlatGeobuf", "TEST.fgb", False),
+    "geojson": ("GeoJSON", "TEST.geojson", False),
+}
+
+
+def write_format(folder, fmt, tables):
+    """Write tables ({name: GeoDataFrame}) in a format of FORMATS, zipped to
+    folder/TEST.zip"""
+    driver, dataset, _ = FORMATS[fmt]
+    path = Path(folder) / "build" / dataset
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for name, df in tables.items():
+        df.to_file(path, driver=driver, layer=name)
+    zip_path = Path(folder) / "TEST.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.write(path, dataset)
+    return str(zip_path)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_formats(tmp_path, fmt):
+    # single-table formats hold one table, named after the file
+    names = ["LAKES", "STREAMS"] if FORMATS[fmt][2] else ["TEST"]
+    source = write_format(tmp_path, fmt, {n: points([2, 1, 3]) for n in names})
+    assert sorted(filesource.list_tables(filesource.remote_gdal_path(source))) == names
+    sources = filesource.Sources(str(tmp_path))
+    path, _ = sources.open(source)
+    try:
+        for name in names:
+            out = tmp_path / f"{name}.parquet"
+            filesource.to_parquet(
+                path, name.lower(), out, name=name, provenance={}, primary_key="id"
+            )
+            table = pq.read_table(out)
+            assert table.column_names == ["id", "name", "geometry"]
+            assert table["id"].to_pylist() == [1, 2, 3]
+    finally:
+        sources.close()
 
 
 def test_cast_rounding_fails(tmp_path):
@@ -278,7 +422,9 @@ def test_measures_kept(tmp_path):
         check=True,
     )
     out = tmp_path / "out.parquet"
-    filesource.to_parquet(str(gdb), "FWA_ROUTES_SP", out, name="routes", provenance={})
+    filesource.to_parquet(
+        str(gdb), "FWA_ROUTES_SP", out, name="routes", provenance={}, primary_key="blue_line_key"
+    )
     geo = json.loads(pq.read_metadata(out).metadata[b"geo"])["columns"]["geometry"]
     assert geo["geometry_types"] == ["MultiLineString ZM"]
     geom = shapely.from_wkb(pq.read_table(out)["geometry"][0].as_py())
@@ -415,6 +561,26 @@ def test_password(tmp_path, dest, monkeypatch):
     assert run(dest, config) == {}
     assert footer(dest, "transport_line")["feature_count"] == 1
     assert filesource.is_encrypted(source)
+
+
+@pytest.mark.skipif(shutil.which("zip") is None, reason="needs the zip command")
+def test_password_download_removed(tmp_path, monkeypatch):
+    # a downloaded encrypted zip is deleted once extracted; a local one is kept
+    local = write_source(tmp_path, {"TRANSPORT_LINE": lakes([1], ["a"])}, password="secret")
+    monkeypatch.setenv("TEST_ZIP_PASSWORD", "secret")
+    monkeypatch.setattr(filesource, "source_info", lambda source: {"etag": "x"})
+    monkeypatch.setattr(filesource, "_download", lambda url, path: shutil.copyfile(local, path))
+    sources = filesource.Sources(str(tmp_path / "work"))
+    (tmp_path / "work").mkdir()
+    try:
+        path, _ = sources.open("https://example.com/TEST.zip", "TEST_ZIP_PASSWORD")
+        folder = sources.current[-1]
+        assert not os.path.exists(os.path.join(folder, "TEST.zip"))
+        assert filesource.list_tables(path) == ["TRANSPORT_LINE"]
+        sources.open(local, "TEST_ZIP_PASSWORD")
+        assert os.path.exists(local)
+    finally:
+        sources.close()
 
 
 def test_sources_downloaded_once(tmp_path, dest, monkeypatch):

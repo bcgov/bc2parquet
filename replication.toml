@@ -41,14 +41,15 @@
 #                 has a row with the new key (until then, runs warn that it is still
 #                 set).
 #
-#   FILE SOURCES: tables read from a file geodatabase in a zip file, rather than
-#   from the WFS (see filesource.py). They have no BC Data Catalogue record
+#   FILE SOURCES: tables read from a zip file, rather than from the WFS (see
+#   filesource.py). They have no BC Data Catalogue record
 #
 #   source        URL (or absolute local path) of the zip file. It must hold one
-#                 .gdb folder. Tables with the same source share a schedule, and
-#                 are checked together from one download. A source whose ETag is
-#                 unchanged since the mirror file was written isn't downloaded
-#   source_table  the table's name in the geodatabase (case-insensitive). Default:
+#                 dataset: a .gdb folder, or a .gpkg, .fgb or .geojson file.
+#                 Tables with the same source share a schedule, and are checked
+#                 together from one download. A source whose ETag is unchanged since the mirror
+#                 file was written isn't downloaded
+#   source_table  the table's name in the source (case-insensitive). Default:
 #                 the table's name without its schema, eg fwa_lakes_poly
 #   source_password  name of the environment variable holding the zip's password
 #   primary_key   the key column for change detection (WFS tables take theirs from
@@ -73,7 +74,7 @@
 #                 differ). Not with source_table
 #
 #   Column names are lowercased, and the geometry column named geometry. Columns the
-#   geodatabase maintains from the geometry (eg GEOMETRY_Length) are left out. Name a
+#   file geodatabase maintains from the geometry (eg GEOMETRY_Length) are left out. Name a
 #   table after its BCGW object (eg whse_basemapping.fwa_lakes_poly) only if the
 #   file's schema matches it, otherwise after the file (eg transport_line)
 #

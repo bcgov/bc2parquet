@@ -1281,6 +1281,8 @@ class Download:
             name=table,
             provenance=provenance,
             primary_key=fields.get("primary_key"),
+            hash_columns=fields.get("hash_columns"),
+            allow_duplicates=fields.get("allow_duplicates", False),
             columns=fields.get("columns"),
             column_types=fields.get("column_types"),
             # a partitioned table's record is in the manifest only

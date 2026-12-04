@@ -113,8 +113,9 @@ key is:
 
 ### File sources
 
-A table with a `source` is read from a file geodatabase in a zip file, at a URL or a local
-path, rather than from the WFS:
+A table with a `source` is read from a zip file, at a URL or a local path, rather than
+from the WFS. The zip must hold exactly one dataset: a file geodatabase (`.gdb`
+folder), or a GeoPackage, FlatGeobuf or GeoJSON file:
 
 ```toml
 ["whse_basemapping.fwa_lakes_poly"]
@@ -123,7 +124,7 @@ source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_BC.zip"
 primary_key = "waterbody_poly_id"
 ```
 
-- `source_table`: the table's name in the geodatabase, if not the table's own name
+- `source_table`: the table's name in the source, if not the table's own name
   without its schema (matched case-insensitively)
 - `primary_key`: file sources have no entry in bcdata's table metadata, so give the key
   here (or `hash_columns`)
@@ -144,7 +145,8 @@ primary_key = "waterbody_poly_id"
   next time the source is downloaded (when it changes); adding or changing the option
   rewrites the file
 - `source_password`: the environment variable holding the zip's password. GDAL can't read
-  encrypted zips, so the geodatabase is extracted
+  encrypted zips, so the dataset is extracted (and a downloaded zip deleted, to save
+  space)
 
 Tables sharing a source must share a schedule. A run checks them together and downloads
 the source once. Each check that reads the source records its ETag (a local file: its
@@ -412,14 +414,14 @@ the GeoParquet `geo` metadata's `creator` names the library that wrote the file
 | Field | |
 |---|---|
 | `source_url` | the zip file |
-| `source_table` | the table's name in the geodatabase |
+| `source_table` | the table's name in the source |
 | `source_etag`, `source_last_modified` | identify the version of the zip the file was written from |
 | `columns_selected` | the `columns` option, or null for all columns |
 | `column_types` | the `column_types` option, or null |
 | `partition` | a partitioned table's partition (its source table) |
 
 Types are the source's, or those in `column_types`. Its columns are the source's, lowercased, with the geometry (if any) last, as `geometry`,
-without the columns the geodatabase maintains from the geometry (eg `GEOMETRY_Length`,
+without the columns a file geodatabase maintains from the geometry (eg `GEOMETRY_Length`,
 `Shape_Area`). A table without a geometry (eg a code table) is plain Parquet, without
 GeoParquet metadata.
 

@@ -1,18 +1,18 @@
-"""Write a table from a file geodatabase in a zip file (eg FWA_BC.zip) to a GeoParquet
-2.0 file, in the format bcdata.to_parquet writes WFS tables, so that replicate.py
-handles both alike.
+"""Write a table from a zip file (eg FWA_BC.zip) holding a file geodatabase or a
+GeoPackage, FlatGeobuf or GeoJSON file to a GeoParquet 2.0 file, in the format
+bcdata.to_parquet writes WFS tables, so that replicate.py handles both alike.
 
-The table is read and sorted with DuckDB (its spatial extension reads the
-geodatabase with GDAL) and written with pyarrow, in the format bcdata.to_parquet
+The table is read and sorted with DuckDB (its spatial extension reads the source
+with GDAL) and written with pyarrow, in the format bcdata.to_parquet
 writes:
 
 - the native Parquet GEOMETRY type (CRS as PROJJSON) plus GeoParquet "geo" metadata
 - rows sorted by the Hilbert key of each geometry's bbox midpoint (ties, and tables
-  without geometry, in the source's order), in row groups of ROW_GROUP_SIZE
+  without geometry, by the table's key), in row groups of ROW_GROUP_SIZE
 - zstd compression, and gdal:schema "fid" for an integer primary key
 
 Column names are lowercased and the geometry column is named "geometry". The columns
-the geodatabase maintains from the geometry (eg GEOMETRY_Length, Shape_Area) are
+a file geodatabase maintains from the geometry (eg GEOMETRY_Length, Shape_Area) are
 left out. Other columns keep the source's types, unless given a type (column_types:
 eg the Freshwater Atlas stores its ids as doubles). Casts are checked: a value that
 doesn't fit the type (eg 1.5 as an integer) fails the table. Geometries are written
@@ -170,28 +170,40 @@ class _HTTPRangeFile(io.RawIOBase):
         return len(data)
 
 
-def _gdb_name(names, source):
-    """The one file geodatabase (folder ending .gdb) in a zip file's names"""
-    paths = set()
+# single-file formats GDAL reads, by extension (lowercase)
+FILE_FORMATS = (".gpkg", ".fgb", ".geojson")
+
+
+def _dataset_name(names, source):
+    """The one dataset in a zip file's names, as a path in the zip: a file
+    geodatabase (a folder ending .gdb) or a file of FILE_FORMATS. macOS's __MACOSX
+    copies are ignored"""
+    datasets = set()
     for n in names:
         parts = n.split("/")
-        for i, part in enumerate(parts[:-1]):
-            if part.lower().endswith(".gdb"):
-                paths.add("/".join(parts[: i + 1]))
-                break
-    if len(paths) != 1:
-        raise SourceError(f"{source}: expected one .gdb folder in the zip, found {sorted(paths)}")
-    return paths.pop()
+        if parts[0] == "__MACOSX" or not parts[-1]:  # a folder's own entry
+            continue
+        gdb = next((i for i, p in enumerate(parts[:-1]) if p.lower().endswith(".gdb")), None)
+        if gdb is not None:
+            datasets.add("/".join(parts[: gdb + 1]))
+        elif parts[-1].lower().endswith(FILE_FORMATS):
+            datasets.add(n)
+    if len(datasets) != 1:
+        raise SourceError(
+            f"{source}: expected one .gdb folder or {'/'.join(FILE_FORMATS)} file in the "
+            f"zip, found {sorted(datasets)}"
+        )
+    return datasets.pop()
 
 
 def remote_gdal_path(source):
-    """GDAL path of the geodatabase in a zip at a URL, read in place (for checks:
-    only the parts read are downloaded). Encrypted zips can be listed, not read"""
+    """GDAL path of the dataset in a zip at a URL, read in place (for checks: only
+    the parts read are downloaded). Encrypted zips can be listed, not read"""
     if _is_url(source):
         with zipfile.ZipFile(_HTTPRangeFile(source)) as zf:
-            return f"/vsizip//vsicurl/{source}/{_gdb_name(zf.namelist(), source)}"
+            return f"/vsizip//vsicurl/{source}/{_dataset_name(zf.namelist(), source)}"
     with zipfile.ZipFile(_local_path(source)) as zf:
-        return f"/vsizip/{_local_path(source)}/{_gdb_name(zf.namelist(), source)}"
+        return f"/vsizip/{_local_path(source)}/{_dataset_name(zf.namelist(), source)}"
 
 
 def is_encrypted(source):
@@ -214,7 +226,7 @@ class Sources:
         self.current = None  # (source, password_env, gdal path, source info)
 
     def open(self, source, password_env=None):
-        """(GDAL path of the source's geodatabase, source_info), downloading the
+        """(GDAL path of the source's dataset, source_info), downloading the
         source unless it is the current one"""
         if self.current and self.current[:2] == (source, password_env):
             return self.current[2:4]
@@ -227,20 +239,23 @@ class Sources:
         else:
             zip_path = _local_path(source)
         with zipfile.ZipFile(zip_path) as zf:
-            gdb = _gdb_name(zf.namelist(), source)
+            dataset = _dataset_name(zf.namelist(), source)
             if password_env:
-                # GDAL can't read encrypted zips: extract the geodatabase
+                # GDAL can't read encrypted zips: extract the dataset
                 password = os.environ.get(password_env)
                 if not password:
                     raise SourceError(f"{source}: no password, set ${password_env}")
-                members = [n for n in zf.namelist() if n.startswith(gdb + "/")]
+                members = [n for n in zf.namelist() if n == dataset or n.startswith(dataset + "/")]
                 try:
                     zf.extractall(os.path.join(folder, "extract"), members, pwd=password.encode())
                 except RuntimeError as e:  # zipfile's error for a wrong password
                     raise SourceError(f"{source}: can't extract, wrong password? ({e})") from e
-                path = os.path.join(folder, "extract", gdb)
+                path = os.path.join(folder, "extract", dataset)
             else:
-                path = f"/vsizip/{zip_path}/{gdb}"
+                path = f"/vsizip/{zip_path}/{dataset}"
+        if password_env and _is_url(source):
+            # extracted: the download isn't needed (a local source is left alone)
+            os.remove(zip_path)
         self.current = (source, password_env, path, info, folder)
         return path, info
 
@@ -471,6 +486,8 @@ def to_parquet(
     name,
     provenance,
     primary_key=None,
+    hash_columns=None,
+    allow_duplicates=False,
     columns=None,
     column_types=None,
     table_definition=None,
@@ -479,7 +496,12 @@ def to_parquet(
 
     name: the table's name in the mirror (recorded as "source" in the footer).
     provenance: further footer fields describing the source (eg source_url,
-    source_etag). primary_key: checked (not null, unique) and recorded. columns:
+    source_etag). primary_key: checked (not null, unique) and recorded. Or
+    hash_columns: the columns a key is generated from (by replicate.py, which checks
+    they are unique unless allow_duplicates). One of the two is needed: the key breaks
+    ties in the row order, so the order (and the content hash) is the same on every
+    run whatever the source's order. With allow_duplicates, rows with the same key are
+    ordered by their other columns. columns:
     lowercase names of the columns to write (default all), in the source's order.
     column_types: {column: arrow type alias (eg "int32")} to cast columns to.
     table_definition: a BC Data Catalogue record (bcdata.bcdc.get_table_definition),
@@ -498,24 +520,33 @@ def to_parquet(
         selected = [c for c in available if c in columns]
     else:
         selected = list(available)
+    if bool(primary_key) == bool(hash_columns):
+        raise SourceError(f"{gdal_path} {layer}: give primary_key or hash_columns")
     if primary_key and primary_key not in selected:
         raise SourceError(f"{gdal_path} {layer}: no primary key column {primary_key}")
+    if hash_columns:
+        written = selected + ([GEOMETRY_COLUMN] if spatial else [])
+        missing = [c for c in hash_columns if c not in written]
+        if missing:
+            raise SourceError(f"{gdal_path} {layer}: no hash_columns {missing}")
+        order_by = list(hash_columns)
+        if allow_duplicates:
+            # rows with the same key: by every other column
+            order_by += [c for c in written if c not in order_by]
+    else:
+        order_by = [primary_key]
     untyped = [c for c in column_types if c not in selected]
     if untyped:
         raise SourceError(f"{gdal_path} {layer}: column_types for missing columns {untyped}")
     if spatial:
         _check_crs(info["crs"], f"{gdal_path} {layer}")
-    if not info.get("fid_column"):
-        # the source's order breaks ties in the sort, so the row order (and the
-        # content hash) is the same on every run
-        raise SourceError(f"{gdal_path} {layer}: no FID column")
 
     with (
         tempfile.TemporaryDirectory(prefix="bc2parquet_") as tmpdir,
         connect(os.path.join(tmpdir, "duckdb")) as con,
     ):
         staging = os.path.join(tmpdir, "staging.parquet")
-        n_features = _stage(con, gdal_path, layer, info, selected, available, spatial, staging)
+        n_features = _stage(con, gdal_path, layer, selected, available, spatial, order_by, staging)
         log.info(f"read {n_features} features from {layer}")
         source = f"read_parquet({_literal(staging)})"
         if primary_key and n_features:
@@ -563,17 +594,16 @@ def to_parquet(
     return out_path
 
 
-def _stage(con, gdal_path, layer, info, selected, available, spatial, staging):
+def _stage(con, gdal_path, layer, selected, available, spatial, order_by, staging):
     """Write the source table to a staging parquet file in the mirror's row order
     (lowercase columns, the geometry as "geometry"), returning the feature count.
 
     Rows are sorted by the Hilbert key of each geometry's bbox midpoint over a fixed
     BC extent, as bcdata.parquet sorts them (missing and empty geometries last), and
-    then in the source's order (by FID)."""
+    then by order_by (lowercase column names; "geometry" by its WKB)."""
     read = f"ST_Read({_literal(gdal_path)}, layer={_literal(layer)})"
     exprs = [f"{_quote(available[c])} AS {_quote(c)}" for c in selected]
-    fid = _quote(info["fid_column"])
-    order = fid
+    order = []
     if spatial:
         types = dict(
             con.sql(
@@ -592,9 +622,10 @@ def _stage(con, gdal_path, layer, info, selected, available, spatial, staging):
         x = f"greatest(least((ST_XMin({g}) + ST_XMax({g})) / 2, {x1}), {x0})"
         y = f"greatest(least((ST_YMin({g}) + ST_YMax({g})) / 2, {y1}), {y0})"
         hilbert = f"CASE WHEN {g} IS NULL OR ST_IsEmpty({g}) THEN NULL ELSE ST_Hilbert({x}, {y}, {box}) END"
-        order = f"{hilbert} NULLS LAST, {fid}"
+        order.append(f"{hilbert} NULLS LAST")
+    order += [f"ST_AsWKB({g})" if c == GEOMETRY_COLUMN else _quote(available[c]) for c in order_by]
     con.sql(
-        f"COPY (SELECT {', '.join(exprs)} FROM {read} ORDER BY {order}) "
+        f"COPY (SELECT {', '.join(exprs)} FROM {read} ORDER BY {', '.join(order)}) "
         f"TO {_literal(staging)} (FORMAT parquet, COMPRESSION lz4{_GEO_OPTION})"
     )
     return pq.read_metadata(staging).num_rows
