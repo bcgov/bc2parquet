@@ -417,6 +417,23 @@ catalogue = "whse_cadastre.pmbc_parcel_fabric_poly_svw"
 source = "https://pub.data.gov.bc.ca/datasets/4cf233c2-f020-4f7a-9b87-1923252fbc24/pmbc_parcel_fabric_poly_svw.zip"
 primary_key = "parcel_fabric_poly_id"
 
+# Vegetation Resources Inventory, rank 1 layer. Too large for the WFS: the file is a
+# 4.2 GB zip (VEG_COMP_LYR_R1_POLY_2025.gdb.zip, published 2026-05-20), named for its
+# year. The schema matches the BCGW's, so the BCGW name is used.
+# Refreshed by hand, yearly. The majority of records change each year, so the diff
+# isn't worth its memory: load the new year as an initial load instead.
+#   1. update source to the new year's file
+#   2. delete the table's files from the mirror, all under the prefix
+#      <dest>/whse_forest_vegetation.veg_comp_lyr_r1_poly/:
+#      whse_forest_vegetation.veg_comp_lyr_r1_poly.parquet, changes.parquet and
+#      changes.json
+#   3. run with --tables whse_forest_vegetation.veg_comp_lyr_r1_poly
+["whse_forest_vegetation.veg_comp_lyr_r1_poly"]
+schedule = "manual"
+catalogue = "whse_forest_vegetation.veg_comp_lyr_r1_poly"
+source = "https://pub.data.gov.bc.ca/datasets/02dba161-fdb7-48ae-a4bb-bd6ef017c36d/current/VEG_COMP_LYR_R1_POLY_2025.gdb.zip"
+primary_key = "feature_id"
+
 # Digital Road Atlas: the public portion of the password protected distribution
 # (as smnorris/bcfishpass jobs/replicate_dra). Its schema differs from the BCGW's
 # WHSE_BASEMAPPING.TRANSPORT_LINE (which isn't on the WFS), so the tables are

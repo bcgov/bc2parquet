@@ -40,6 +40,9 @@ def lakes(ids, names):
             "WATERBODY_POLY_ID": [float(i) for i in ids],
             "GNIS_NAME_1": names,
             "AREA_HA": [1.5 * i for i in ids],
+            # as BCGW exports have
+            "GEOMETRY_AREA": [314.0 for i in ids],
+            "GEOMETRY_LEN": [62.8 for i in ids],
         },
         geometry=[Point(1000000 + i, 1000000).buffer(10) for i in ids],
         crs="EPSG:3005",
@@ -135,7 +138,9 @@ def test_initial_load(tmp_path, dest):
     # lowercase columns, the geometry last and named geometry, without the columns the
     # geodatabase derives from the geometry
     source_fields = pyogrio.read_info(f"/vsizip/{source}/TEST.gdb", layer="FWA_LAKES_POLY")
-    assert {"Shape_Length", "Shape_Area"} <= set(source_fields["fields"])
+    assert {"Shape_Length", "Shape_Area", "GEOMETRY_AREA", "GEOMETRY_LEN"} <= set(
+        source_fields["fields"]
+    )
     assert schema.names == ["waterbody_poly_id", "gnis_name_1", "area_ha", "geometry"]
     # the source's types, unless given in column_types
     assert str(schema.field("waterbody_poly_id").type) == "int32"
