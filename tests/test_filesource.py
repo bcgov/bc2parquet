@@ -916,6 +916,73 @@ def test_partition_config_errors(fields, message):
         replicate.load_config(text, table_metadata={})
 
 
+def test_find_source_problems_unchanged(tmp_path, dest, monkeypatch):
+    """With the manifest, only tables whose source or options changed since
+    replication last read them are read"""
+    source = write_source(
+        tmp_path,
+        {
+            "FWA_LAKES_POLY": lakes([1], ["a"]),
+            "FWA_EDGE_TYPE_CODES": codes([(1000, "single line")]),
+        },
+    )
+    config = config_for(source)
+    assert run(dest, config) == {}
+    manifest = replicate.read_manifest(dest)
+    read = []
+    original = filesource.table_columns
+
+    def table_columns(path, name):
+        read.append(name)
+        return original(path, name)
+
+    monkeypatch.setattr(filesource, "table_columns", table_columns)
+
+    # unchanged: not read
+    assert replicate.find_source_problems(config, manifest) == []
+    assert read == []
+    # changed options: that table is read, and its problems found
+    config[LAKES]["columns"] = ["nope"]
+    problems = replicate.find_source_problems(config, manifest)
+    assert problems == [(LAKES, f"column `nope` not found in {source}")]
+    assert [n.upper() for n in read] == ["FWA_LAKES_POLY"]
+    config[LAKES].pop("columns")
+    # ignore_columns, which source_checked doesn't record: always read
+    read.clear()
+    config[CODES]["ignore_columns"] = ["nope"]
+    problems = replicate.find_source_problems(config, manifest)
+    assert problems == [(CODES, f"column `nope` not found in {source}")]
+    assert [n.upper() for n in read] == ["FWA_EDGE_TYPE_CODES"]
+    config[CODES].pop("ignore_columns")
+    # a table not replicated yet: read
+    read.clear()
+    del manifest["tables"][LAKES]
+    assert replicate.find_source_problems(config, manifest) == []
+    assert [n.upper() for n in read] == ["FWA_LAKES_POLY"]
+    # a changed source: every table read
+    read.clear()
+    manifest = replicate.read_manifest(dest)
+    write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1, 2], ["a", "b"])}, mtime=1)
+    problems = replicate.find_source_problems(config, manifest)
+    assert sorted(n.upper() for n in read) == ["FWA_EDGE_TYPE_CODES", "FWA_LAKES_POLY"]
+    assert [t for t, _ in problems] == [CODES]
+    # a source that's gone: a problem with each table
+    os.remove(source)
+    problems = replicate.find_source_problems(config, manifest)
+    assert sorted(t for t, p in problems if "can't be read" in p) == [CODES, LAKES]
+
+
+def test_fetch_manifest(tmp_path, dest):
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])})
+    assert run(dest, {LAKES: config_for(source)[LAKES]}) == {}
+    path = tmp_path / "manifest.json"
+    path.write_bytes(dest.read_bytes(replicate.MANIFEST))
+    assert replicate.fetch_manifest(str(path)) == replicate.read_manifest(dest)
+    path.write_text(json.dumps({"manifest_version": 99, "tables": {}}))
+    with pytest.raises(ValueError, match="manifest_version 99"):
+        replicate.fetch_manifest(str(path))
+
+
 def test_find_source_problems_partitioned(tmp_path):
     source = write_source(tmp_path, {"AAAA": lakes([1], ["a"])})
     config = partitioned_config(source, ignore_columns=["nope"])
