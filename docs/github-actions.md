@@ -70,7 +70,8 @@ steps:
     id: version
     run: |
       $CURL -o manifest.json "$MIRROR/manifest.json"
-      echo "hash=$(jq -r --arg t "$TABLE" '.tables[$t].content_hash' manifest.json)" >> "$GITHUB_OUTPUT"
+      hash=$(jq -er --arg t "$TABLE" '.tables[$t].content_hash' manifest.json)
+      echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
   - uses: actions/cache@v6
     id: cache
