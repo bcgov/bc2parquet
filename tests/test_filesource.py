@@ -9,7 +9,6 @@ import io
 import json
 import os
 import shutil
-import socket
 import subprocess
 import zipfile
 from datetime import UTC, datetime, timedelta
@@ -1093,7 +1092,7 @@ class _Response:
         pass
 
 
-class _Session:
+class _Requests:
     """Answers get() with each of results in turn (an exception is raised)"""
 
     def __init__(self, *results):
@@ -1112,9 +1111,10 @@ class _Session:
 
 @pytest.fixture
 def session(monkeypatch):
-    """Requests for sources go to a _Session (set .results), with retries not waiting"""
-    fake = _Session()
-    monkeypatch.setattr(filesource, "_session", lambda: fake)
+    """Requests for sources go to a _Requests (set .results), with retries not waiting"""
+    fake = _Requests()
+    monkeypatch.setattr(filesource.requests, "get", fake.get)
+    monkeypatch.setattr(filesource.requests, "head", fake.head)
     with stamina.set_testing(True, attempts=3):
         yield fake
 
@@ -1143,17 +1143,10 @@ def test_source_info_retried(session):
     assert session.calls == 3
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [
-        _Response(404),
-        # no network (a DNS lookup failed): retrying won't help
-        requests.ConnectionError(socket.gaierror(-2, "Name or service not known")),
-    ],
-)
-def test_source_info_not_retried(session, failure):
-    session.results = [failure, _Response(206, PROBE_HEADERS)]
-    with pytest.raises((requests.HTTPError, requests.ConnectionError)):
+def test_source_info_not_retried(session):
+    # a wrong URL
+    session.results = [_Response(404), _Response(206, PROBE_HEADERS)]
+    with pytest.raises(requests.HTTPError):
         filesource.source_info(URL)
     assert session.calls == 1
 

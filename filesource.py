@@ -25,14 +25,11 @@ on the data). The private bcdata helpers this needs are copied here (bcdata stay
 WFS client, with no public writer for other sources).
 """
 
-import errno
-import functools
 import hashlib
 import json
 import logging
 import os
 import shutil
-import socket
 import tempfile
 import zipfile
 from datetime import UTC, datetime
@@ -51,19 +48,11 @@ from bcdata.wfs import REQUEST_TIMEOUT, RETRY_POLICY, RETRYABLE_STATUS_CODES
 
 log = logging.getLogger("replicate.filesource")
 
-# Requests for sources are made as bcdata makes requests to DataBC services:
-# connections from GitHub-hosted runners to BC government servers are at times
-# silently dropped (bcdata_py #264). A connect timeout (REQUEST_TIMEOUT: 30s, rather
-# than the ~2 minutes before Linux gives up) and retries on a fresh connection with
-# waits growing from 5s to a minute (RETRY_POLICY: 8 attempts, at most 10 minutes)
-# get past them.
-#
-# GDAL's /vsicurl (sources read in place, for checks):
-# - starts with a HEAD request, which some servers (eg pub.data.gov.bc.ca) answer
-#   with 404: use GET requests only
-# - has no connect timeout by default
-# - doesn't retry a dropped connection (GDAL_HTTP_MAX_RETRY covers HTTP status codes
-#   only), and reports it as "Path does not exist": see remote_gdal_path
+# Connections from GitHub-hosted runners to BC government servers are at times
+# silently dropped (bcdata_py #264): requests for sources use bcdata's connect timeout
+# and retries (REQUEST_TIMEOUT, RETRY_POLICY). GDAL's /vsicurl (sources read in place,
+# for checks) gets the same connect timeout, and GET requests only (some servers, eg
+# pub.data.gov.bc.ca, answer HEAD with 404)
 pyogrio.set_gdal_config_options(
     {"CPL_VSIL_CURL_USE_HEAD": "NO", "GDAL_HTTP_CONNECTTIMEOUT": str(REQUEST_TIMEOUT[0])}
 )
@@ -98,6 +87,9 @@ _DUCKDB_GEOMETRY_TYPES = {
 }
 
 CHUNK_SIZE = 8 * 1024 * 1024
+# RETRY_POLICY's 10 minutes would include the time spent downloading, so a large
+# source dropped late in its download wouldn't be retried: attempts only
+DOWNLOAD_RETRY_POLICY = {**RETRY_POLICY, "attempts": 3, "timeout": None}
 
 
 class SourceError(RuntimeError):
@@ -121,40 +113,10 @@ def _local_path(source):
     return source.removeprefix("file://")
 
 
-@functools.cache
-def _session():
-    """A requests.Session for sources, reusing connections (sources are requested
-    from one thread)"""
-    return requests.Session()
-
-
-def _network_unavailable(exc):
-    """Whether exc shows this machine has no usable network: a DNS lookup failed or
-    no network is reachable, rather than a server not answering (as bcdata.wfs's,
-    which says more). The causes are found by walking the exception chain"""
-    seen = set()
-    stack = [exc]
-    while stack:
-        e = stack.pop()
-        if e is None or id(e) in seen:
-            continue
-        seen.add(id(e))
-        if isinstance(e, socket.gaierror):
-            return True
-        if isinstance(e, OSError) and e.errno == errno.ENETUNREACH:
-            return True
-        stack += [getattr(e, "reason", None), e.__cause__, e.__context__]
-        stack += [a for a in getattr(e, "args", ()) if isinstance(a, BaseException)]
-    return False
-
-
 def _retryable(exc):
     """Whether a failed request for a source is worth retrying: a connection error,
     a timeout or a connection dropped during a download, or a 429 or 5xx response.
-    Not with no network, or for other responses (eg 404: a wrong URL)"""
-    if _network_unavailable(exc):
-        log.error(f"no network, not retrying: {exc!r}")
-        return False
+    Not other responses (eg 404: a wrong URL)"""
     if isinstance(exc, requests.HTTPError):
         retry = exc.response is not None and exc.response.status_code in RETRYABLE_STATUS_CODES
     else:
@@ -169,7 +131,8 @@ def _retryable(exc):
 
 def _gdal_read_failed(exc):
     """Whether a failed GDAL read of a source at a URL is worth retrying. GDAL
-    reports a dropped connection as a missing path (FileNotFoundError); callers
+    reports a dropped connection as a missing path (FileNotFoundError), and doesn't
+    retry it itself (GDAL_HTTP_MAX_RETRY covers HTTP status codes only). Callers
     check the URL exists first, so a wrong URL fails without retries"""
     if isinstance(exc, FileNotFoundError):
         log.warning(f"reading a source failed, retrying: {exc}")
@@ -291,18 +254,18 @@ def _url_info(url):
     """source_info of a URL"""
     # a GET for the first byte, not a HEAD: some servers (eg pub.data.gov.bc.ca)
     # answer HEAD with 404. The body isn't read
-    with _session().get(
+    with requests.get(
         url, headers={"Range": "bytes=0-0"}, stream=True, timeout=REQUEST_TIMEOUT
     ) as r:
         r.raise_for_status()
         return {"etag": r.headers.get("ETag"), "last_modified": r.headers.get("Last-Modified")}
 
 
-@stamina.retry(on=_retryable, **RETRY_POLICY)
+@stamina.retry(on=_retryable, **DOWNLOAD_RETRY_POLICY)
 def _download(url, path):
     """Download url to path. A retry downloads the whole file again"""
     log.info(f"downloading {url}")
-    with _session().get(url, stream=True, timeout=REQUEST_TIMEOUT) as r:
+    with requests.get(url, stream=True, timeout=REQUEST_TIMEOUT) as r:
         r.raise_for_status()
         expected = r.headers.get("Content-Length")
         size = 0
