@@ -42,6 +42,7 @@ dependencies = [
     { name = "pyproj", version = "3.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "requests" },
     { name = "shapely" },
+    { name = "stamina" },
 ]
 
 [package.optional-dependencies]
@@ -67,6 +68,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'test'" },
     { name = "requests" },
     { name = "shapely", specifier = ">=2.1" },
+    { name = "stamina" },
 ]
 provides-extras = ["test"]
 

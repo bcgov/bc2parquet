@@ -42,13 +42,20 @@ import pyarrow.parquet as pq
 import pyogrio
 import pyproj
 import requests
+import stamina
 from bcdata.parquet import ZSTD_LEVEL
+from bcdata.wfs import REQUEST_TIMEOUT, RETRY_POLICY, RETRYABLE_STATUS_CODES
 
 log = logging.getLogger("replicate.filesource")
 
-# GDAL's /vsicurl (sources read in place, for checks) starts with a HEAD request, which
-# some servers (eg pub.data.gov.bc.ca) answer with 404: use GET requests only
-pyogrio.set_gdal_config_options({"CPL_VSIL_CURL_USE_HEAD": "NO"})
+# Connections from GitHub-hosted runners to BC government servers are at times
+# silently dropped (bcdata_py #264): requests for sources use bcdata's connect timeout
+# and retries (REQUEST_TIMEOUT, RETRY_POLICY). GDAL's /vsicurl (sources read in place,
+# for checks) gets the same connect timeout, and GET requests only (some servers, eg
+# pub.data.gov.bc.ca, answer HEAD with 404)
+pyogrio.set_gdal_config_options(
+    {"CPL_VSIL_CURL_USE_HEAD": "NO", "GDAL_HTTP_CONNECTTIMEOUT": str(REQUEST_TIMEOUT[0])}
+)
 
 # the same key as bcdata.to_parquet's, so every mirror file is read alike (the
 # GeoParquet "geo" metadata's creator names the writer)
@@ -79,8 +86,10 @@ _DUCKDB_GEOMETRY_TYPES = {
     "GEOMETRYCOLLECTION": "GeometryCollection",
 }
 
-HTTP_TIMEOUT = 60
 CHUNK_SIZE = 8 * 1024 * 1024
+# RETRY_POLICY's 10 minutes would include the time spent downloading, so a large
+# source dropped late in its download wouldn't be retried: attempts only
+DOWNLOAD_RETRY_POLICY = {**RETRY_POLICY, "attempts": 3, "timeout": None}
 
 
 class SourceError(RuntimeError):
@@ -104,17 +113,38 @@ def _local_path(source):
     return source.removeprefix("file://")
 
 
+def _retryable(exc):
+    """Whether a failed request for a source is worth retrying: a connection error,
+    a timeout or a connection dropped during a download, or a 429 or 5xx response.
+    Not other responses (eg 404: a wrong URL)"""
+    if isinstance(exc, requests.HTTPError):
+        retry = exc.response is not None and exc.response.status_code in RETRYABLE_STATUS_CODES
+    else:
+        retry = isinstance(
+            exc,
+            (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError),
+        )
+    if retry:
+        log.warning(f"request for a source failed, retrying: {exc!r}")
+    return retry
+
+
+def _gdal_read_failed(exc):
+    """Whether a failed GDAL read of a source at a URL is worth retrying. GDAL
+    reports a dropped connection as a missing path (FileNotFoundError), and doesn't
+    retry it itself (GDAL_HTTP_MAX_RETRY covers HTTP status codes only). Callers
+    check the URL exists first, so a wrong URL fails without retries"""
+    if isinstance(exc, FileNotFoundError):
+        log.warning(f"reading a source failed, retrying: {exc}")
+        return True
+    return False
+
+
 def source_info(source):
     """Identify the current version of a source without downloading it: its ETag
     and Last-Modified (a local file: its size and modification time)"""
     if _is_url(source):
-        # a GET for the first byte, not a HEAD: some servers (eg pub.data.gov.bc.ca)
-        # answer HEAD with 404. The body isn't read
-        with requests.get(
-            source, headers={"Range": "bytes=0-0"}, stream=True, timeout=HTTP_TIMEOUT
-        ) as r:
-            r.raise_for_status()
-            return {"etag": r.headers.get("ETag"), "last_modified": r.headers.get("Last-Modified")}
+        return _url_info(source)
     stat = os.stat(_local_path(source))
     return {
         "etag": f"{stat.st_size}-{stat.st_mtime_ns}",
@@ -151,9 +181,17 @@ def _dataset_name(names, source):
 def remote_gdal_path(source):
     """GDAL path of the dataset in a zip at a URL, read in place (for checks: only
     the parts read are downloaded). Encrypted zips can be listed, not read"""
-    zip_path = f"/vsizip//vsicurl/{source}" if _is_url(source) else f"/vsizip/{_local_path(source)}"
+    if _is_url(source):
+        # a missing source (eg 404) fails here, so the listing is retried only for
+        # failed connections
+        _url_info(source)
+        zip_path = f"/vsizip//vsicurl/{source}"
+        list_zip = stamina.retry(on=_gdal_read_failed, **RETRY_POLICY)(pyogrio.vsi_listtree)
+    else:
+        zip_path = f"/vsizip/{_local_path(source)}"
+        list_zip = pyogrio.vsi_listtree
     try:
-        names = [n.removeprefix(zip_path + "/") for n in pyogrio.vsi_listtree(zip_path)]
+        names = [n.removeprefix(zip_path + "/") for n in list_zip(zip_path)]
     except NotADirectoryError:  # GDAL opens a zip holding one file as that file
         return zip_path
     return f"{zip_path}/{_dataset_name(names, source)}"
@@ -211,9 +249,23 @@ class Sources:
             self.current = None
 
 
+@stamina.retry(on=_retryable, **RETRY_POLICY)
+def _url_info(url):
+    """source_info of a URL"""
+    # a GET for the first byte, not a HEAD: some servers (eg pub.data.gov.bc.ca)
+    # answer HEAD with 404. The body isn't read
+    with requests.get(
+        url, headers={"Range": "bytes=0-0"}, stream=True, timeout=REQUEST_TIMEOUT
+    ) as r:
+        r.raise_for_status()
+        return {"etag": r.headers.get("ETag"), "last_modified": r.headers.get("Last-Modified")}
+
+
+@stamina.retry(on=_retryable, **DOWNLOAD_RETRY_POLICY)
 def _download(url, path):
+    """Download url to path. A retry downloads the whole file again"""
     log.info(f"downloading {url}")
-    with requests.get(url, stream=True, timeout=HTTP_TIMEOUT) as r:
+    with requests.get(url, stream=True, timeout=REQUEST_TIMEOUT) as r:
         r.raise_for_status()
         expected = r.headers.get("Content-Length")
         size = 0

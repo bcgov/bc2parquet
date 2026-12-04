@@ -20,7 +20,9 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pyogrio
 import pytest
+import requests
 import shapely
+import stamina
 from shapely.geometry import Point
 
 import filesource
@@ -1070,11 +1072,18 @@ def test_catalogue_lookup_retried(tmp_path, dest, monkeypatch):
 
 
 class _Response:
-    def __init__(self, status_code, headers=None):
+    def __init__(self, status_code, headers=None, chunks=(), fail_reading=None):
         self.status_code, self.headers = status_code, headers or {}
+        self.chunks, self.fail_reading = chunks, fail_reading
 
     def raise_for_status(self):
-        pass
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code}", response=self)
+
+    def iter_content(self, size):
+        yield from self.chunks
+        if self.fail_reading:
+            raise self.fail_reading
 
     def __enter__(self):
         return self
@@ -1083,15 +1092,105 @@ class _Response:
         pass
 
 
-def test_source_info_without_head(monkeypatch):
-    # pub.data.gov.bc.ca answers HEAD with 404: the ETag comes from a ranged GET
-    def head(*a, **k):
+class _Requests:
+    """Answers get() with each of results in turn (an exception is raised)"""
+
+    def __init__(self, *results):
+        self.results, self.calls = list(results), 0
+
+    def get(self, url, **kwargs):
+        self.calls += 1
+        result = self.results.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def head(self, *a, **k):
         raise AssertionError("HEAD used")
 
-    probe = _Response(206, {"ETag": '"abc"', "Last-Modified": "Mon, 30 Nov 2026 02:51:03 GMT"})
-    monkeypatch.setattr(filesource.requests, "head", head)
-    monkeypatch.setattr(filesource.requests, "get", lambda *a, **k: probe)
-    assert filesource.source_info("https://example.com/a.zip") == {
+
+@pytest.fixture
+def session(monkeypatch):
+    """Requests for sources go to a _Requests (set .results), with retries not waiting"""
+    fake = _Requests()
+    monkeypatch.setattr(filesource.requests, "get", fake.get)
+    monkeypatch.setattr(filesource.requests, "head", fake.head)
+    with stamina.set_testing(True, attempts=3):
+        yield fake
+
+
+PROBE_HEADERS = {"ETag": '"abc"', "Last-Modified": "Mon, 30 Nov 2026 02:51:03 GMT"}
+URL = "https://example.com/a.zip"
+
+
+def test_source_info_without_head(session):
+    # pub.data.gov.bc.ca answers HEAD with 404: the ETag comes from a ranged GET
+    session.results = [_Response(206, PROBE_HEADERS)]
+    assert filesource.source_info(URL) == {
         "etag": '"abc"',
         "last_modified": "Mon, 30 Nov 2026 02:51:03 GMT",
     }
+
+
+def test_source_info_retried(session):
+    # connections from GitHub-hosted runners are at times dropped: retried
+    session.results = [
+        requests.ConnectionError("dropped"),
+        _Response(503),
+        _Response(206, PROBE_HEADERS),
+    ]
+    assert filesource.source_info(URL)["etag"] == '"abc"'
+    assert session.calls == 3
+
+
+def test_source_info_not_retried(session):
+    # a wrong URL
+    session.results = [_Response(404), _Response(206, PROBE_HEADERS)]
+    with pytest.raises(requests.HTTPError):
+        filesource.source_info(URL)
+    assert session.calls == 1
+
+
+def test_download_retried(session, tmp_path):
+    # a connection dropped part way: downloaded again from the start
+    dropped = requests.exceptions.ChunkedEncodingError("connection broken")
+    session.results = [
+        _Response(200, {"Content-Length": "6"}, chunks=[b"abc"], fail_reading=dropped),
+        _Response(200, {"Content-Length": "6"}, chunks=[b"abc", b"def"]),
+    ]
+    path = tmp_path / "a.zip"
+    filesource._download(URL, path)
+    assert path.read_bytes() == b"abcdef"
+    assert session.calls == 2
+
+
+def test_remote_listing_retried(session, monkeypatch):
+    # GDAL reports a dropped connection as a missing path: retried once the URL is
+    # known to exist
+    session.results = [_Response(206, PROBE_HEADERS)]
+    zip_path = f"/vsizip//vsicurl/{URL}"
+    listings = [
+        FileNotFoundError(f"Path does not exist: '{zip_path}'"),
+        [f"{zip_path}/A.gdb/", f"{zip_path}/A.gdb/a00000001.gdbtable"],
+    ]
+
+    def listtree(path):
+        result = listings.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(filesource.pyogrio, "vsi_listtree", listtree)
+    assert filesource.remote_gdal_path(URL) == f"{zip_path}/A.gdb"
+    assert not listings
+
+
+def test_remote_listing_missing_source(session, monkeypatch):
+    # a wrong URL fails at once, without reading with GDAL
+    session.results = [_Response(404)]
+    monkeypatch.setattr(
+        filesource.pyogrio, "vsi_listtree", lambda path: pytest.fail("listed with GDAL")
+    )
+    with pytest.raises(requests.HTTPError):
+        filesource.remote_gdal_path(URL)
+    assert session.calls == 1
