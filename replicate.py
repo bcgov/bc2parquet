@@ -78,10 +78,10 @@ log = logging.getLogger("replicate")
 CONFIG_PATH = Path(__file__).resolve().parent / "replication.toml"
 DEST_ENV = "BC2PARQUET_DEST"
 
-# the mirror's index of tables, also the script's state (last check of each table)
 # the change log is compressed as bcdata.to_parquet compresses the mirror files
 PARQUET_COMPRESSION = {"compression": "zstd", "compression_level": ZSTD_LEVEL}
 
+# the mirror's index of tables, also the script's state (last check of each table)
 MANIFEST = "manifest.json"
 # the manifest's JSON Schema, published beside it
 MANIFEST_SCHEMA = "manifest.schema.json"
@@ -139,6 +139,9 @@ SCHEDULES = {
 # after the start of one run is still due at the start of the run one interval later
 SCHEDULE_TOLERANCE = timedelta(hours=12)
 
+# the fields a table's entry in replication.toml may have (load_config rejects
+# others). The first five apply to every table; the rest are SOURCE_FIELDS, plus
+# "source" itself, whose presence makes the table a file source
 FIELDS = {
     "schedule",
     "hash_columns",
@@ -155,7 +158,7 @@ FIELDS = {
     "partition_tables",
     "catalogue",
 }
-# fields that only file sources have
+# fields that only file sources have (a subset of FIELDS)
 SOURCE_FIELDS = {
     "catalogue",
     "source_table",
@@ -191,7 +194,8 @@ class RekeyError(ValueError):
 
 
 class PartialUploadError(RuntimeError):
-    pass
+    """A failed run logged a partitioned table's change but didn't upload all its
+    partitions, and the source has changed since, so the upload can't be finished"""
 
 
 class CatalogueMissingError(RuntimeError):
