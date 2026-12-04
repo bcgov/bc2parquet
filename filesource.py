@@ -125,7 +125,8 @@ def _retryable(exc):
             (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError),
         )
     if retry:
-        log.warning(f"request for a source failed, retrying: {exc!r}")
+        url = getattr(getattr(exc, "request", None), "url", None)
+        log.warning(f"request for {url} failed, retrying: {exc!r}")
     return retry
 
 
