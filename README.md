@@ -6,6 +6,18 @@ Download BC open geographic data to parquet files on object storage and track ch
 
 **Proof of concept only, a quick prototype generated via prompt**
 
+## Rationale
+
+- less load on the WFS server, and the data is still available when the WFS is down
+- much faster bulk downloads
+- Parquet is smaller and faster to query than .gpkg/.gdb, and works with DuckDB, GDAL and geopandas
+- change logs
+
+The first three are nice to have, but change logs are the main reason for this project.
+With the WFS, the only way to know if a dataset has changed is to download all of it.
+bc2parquet does that on a schedule and records what changed - users can update data
+only when they need to, and only the records that changed.
+
 ## Using the data
 
 Data are downloaded to `https://nrs.objectstore.gov.bc.ca/<bucket>/bcdata`. Files can be
@@ -20,7 +32,7 @@ List the tables and when each last changed:
     curl -s https://nrs.objectstore.gov.bc.ca/<bucket>/bcdata/manifest.json \
       | jq -r '.tables | to_entries[] | select(.value.replication.replicated) | "\(.key)  \(.value.replication.changed)"'
 
-Query a table with DuckDB (only the parts of the file needed are downloaded):
+Query a table with DuckDB:
 
 ```sql
 INSTALL spatial;
