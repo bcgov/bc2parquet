@@ -75,6 +75,9 @@ _GEO_OPTION = ", GEOPARQUET_VERSION 'V2'"
 # columns a file geodatabase maintains from the geometry, named after the geometry
 # column (lowercase)
 GEOMETRY_DERIVED = ("_length", "_area")
+# columns derived from the geometry in BCGW exports (eg VEG_COMP_LYR_R1_POLY,
+# FWA_BAYS_AND_CHANNELS_POLY): not on the WFS
+BCGW_GEOMETRY_DERIVED = ("geometry_area", "geometry_len")
 
 _DUCKDB_GEOMETRY_TYPES = {
     "POINT": "Point",
@@ -321,6 +324,7 @@ def table_columns(gdal_path, source_table):
     if spatial:
         names = {(info.get("geometry_name") or "shape").lower(), "shape"}
         derived = {n + suffix for n in names for suffix in GEOMETRY_DERIVED}
+        derived.update(BCGW_GEOMETRY_DERIVED)
     columns = {f.lower(): f for f in info["fields"] if f.lower() not in derived}
     return columns, spatial
 

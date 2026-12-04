@@ -12,7 +12,8 @@ GeoParquet, following the
 - lowercase column names, geometry in `geometry`, EPSG:3005 (BC Albers)
 - rows sorted along a Hilbert curve, in row groups of up to 50,000 rows, zstd compressed
 - a table without a geometry (eg a code table) is plain Parquet
-- file sources leave out the columns a geodatabase derives from the geometry (eg `Shape_Area`)
+- file sources leave out the columns a geodatabase derives from the geometry (eg `Shape_Area`,
+  or `geometry_area` and `geometry_len` in BCGW exports)
 
 For GDAL (eg QGIS, ogr2ogr), an integer primary key is set as the FID, and the table and
 column comments are in GDAL's metadata keys. With `ogr2ogr` to PostgreSQL, column comments
