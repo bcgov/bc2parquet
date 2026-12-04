@@ -98,14 +98,29 @@ jobs:
           args=(--report report.md --failed-tables failed.txt)
           if [ -n "$TABLES" ]; then args+=(--tables "$TABLES"); fi
           if [ "$FORCE" = "true" ]; then args+=(--force); fi
-          status=0
-          uv run python replicate.py "${args[@]}" || status=$?
+          # the log is kept for the connection failures step
+          uv run python replicate.py "${args[@]}" 2>&1 | tee replicate.log
+          status=${PIPESTATUS[0]}
           if [ "$status" -eq 1 ] && [ -s failed.txt ]; then
             echo "failed=$(cat failed.txt)" >> "$GITHUB_OUTPUT"
             { cat report.md; echo; echo "Retrying these tables on a new runner."; } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           exit "$status"
+
+      # requests retried (refused, reset or timed out connections, 429/5xx responses):
+      # counted in the job summary, and kept as an artifact (#264 and NRS blocks)
+      - name: Connection failures
+        if: always() && hashFiles('replicate.log') != ''
+        run: bash .github/scripts/connection-failures.sh replicate.log
+
+      - name: Upload connection failures
+        if: always() && hashFiles('connection-failures.txt') != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: connection-failures-${{ github.job }}
+          path: connection-failures.txt
+          retention-days: 90
 
   retry:
     needs: replicate
@@ -147,7 +162,23 @@ jobs:
           TABLES: ${{ needs.replicate.outputs.failed }}
         run: |
           if [ -z "$AWS_ENDPOINT_URL" ]; then unset AWS_ENDPOINT_URL; fi
-          uv run python replicate.py --report report.md --tables "$TABLES" --force
+          uv run python replicate.py --report report.md --tables "$TABLES" --force 2>&1 \
+            | tee replicate.log
+          exit "${PIPESTATUS[0]}"
+
+      # requests retried (refused, reset or timed out connections, 429/5xx responses):
+      # counted in the job summary, and kept as an artifact (#264 and NRS blocks)
+      - name: Connection failures
+        if: always() && hashFiles('replicate.log') != ''
+        run: bash .github/scripts/connection-failures.sh replicate.log
+
+      - name: Upload connection failures
+        if: always() && hashFiles('connection-failures.txt') != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: connection-failures-${{ github.job }}
+          path: connection-failures.txt
+          retention-days: 90
 
       - name: Report failed tables
         if: failure() && hashFiles('report.md') != ''
