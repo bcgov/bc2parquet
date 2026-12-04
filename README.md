@@ -1,6 +1,7 @@
 # bc2parquet
 
 [![Lifecycle:Experimental](https://img.shields.io/badge/Lifecycle-Experimental-339999)](https://github.com/bcgov/repomountie/blob/master/doc/lifecycle-badges.md)
+[![Actions Status](https://github.com/bcgov/bc2parquet/actions/workflows/tests.yml/badge.svg)](https://github.com/bcgov/bc2parquet/actions?query=workflow%3ATests)
 
 Download BC open geographic data to parquet files on object storage and track changes.
 
