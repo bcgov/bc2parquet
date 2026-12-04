@@ -52,41 +52,61 @@ To read in place anyway (eg a spatial filter on a large file), wrap the command 
 retry loop, and set `GDAL_HTTP_CONNECTTIMEOUT=30` so a blocked connection fails in 30
 seconds rather than about 2 minutes.
 
-## Downloading only changed tables
+## Downloading only changed files
 
 [`manifest.json`](https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/manifest.json) gives
-each table's `content_hash`, which changes only when the table's data changes. Keying
-an [actions/cache](https://github.com/actions/cache) on it means a run downloads a
-table only after it changes, and otherwise makes one request (the manifest):
+the `path` and `content_hash` of each table's file, or of each partition's file for a
+partitioned table (see [files.md](files.md)). A `content_hash` changes only when the
+data changes.
+
+This example keeps the list of a table's files and their hashes from the last run in
+an [actions/cache](https://github.com/actions/cache) (a few KB: no data), and downloads
+only the files whose hash changed since. A run where nothing changed makes one
+request (the manifest). The files are downloaded to `data/`, in the mirror's layout.
+Later steps can process the files listed in `changed.txt` (new or changed) and
+`removed.txt` (eg a partition removed):
 
 ```yaml
 env:
   MIRROR: https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata
-  TABLE: whse_fish.pscis_assessment_svw
+  TABLE: whse_basemapping.fwa_stream_networks_sp
   CURL: curl -fsSL --connect-timeout 30 --retry 8 --retry-all-errors --retry-max-time 900
 
 steps:
-  - name: Read the table's version from the manifest
-    id: version
+  - name: List the table's files, from the manifest
+    id: files
     run: |
       $CURL -o manifest.json "$MIRROR/manifest.json"
-      hash=$(jq -er --arg t "$TABLE" '.tables[$t].content_hash' manifest.json)
-      echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      # "<path> <content_hash>" of each of the table's files: one, or one per partition
+      jq -er --arg t "$TABLE" '
+        (.tables[$t] // error("table not found: \($t)")) as $e
+        | [if $e.partitions then $e.partitions[] | "\(.path) \(.content_hash)"
+           else "\($e.path) \($e.content_hash)" end]
+        | sort | .[]
+      ' manifest.json > files.txt
+      echo "hash=$(sha256sum files.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
+  # the list from the last run (restore-keys: the latest saved), saved again at the
+  # end of the job (if it succeeds) with this run's list
   - uses: actions/cache@v6
-    id: cache
     with:
-      path: data/${{ env.TABLE }}.parquet
-      key: ${{ env.TABLE }}-${{ steps.version.outputs.hash }}
+      path: previous.txt
+      key: ${{ env.TABLE }}-${{ steps.files.outputs.hash }}
+      restore-keys: ${{ env.TABLE }}-
 
-  - name: Download the table
-    if: steps.cache.outputs.cache-hit != 'true'
+  - name: Download the files that changed
     run: |
-      mkdir -p data
-      $CURL -o "data/$TABLE.parquet" "$MIRROR/$TABLE/$TABLE.parquet"
+      export LC_ALL=C  # comm compares in the order jq sorted
+      touch previous.txt
+      comm -13 previous.txt files.txt > changed.txt
+      comm -23 <(cut -d" " -f1 previous.txt) <(cut -d" " -f1 files.txt) > removed.txt
+      while read -r path content_hash; do
+        mkdir -p "data/$(dirname "$path")"
+        $CURL -o "data/$path" "$MIRROR/$path"
+      done < changed.txt
+      cp files.txt previous.txt
 ```
 
-The whole mirror is about 11 GB, most of it Freshwater Atlas tables.
-A repository's cache holds 10 GB. A partitioned table has no single file: its
-manifest entry lists each partition's `path` and `content_hash` (see
-[files.md](files.md)).
+- The first run downloads every file, and lists them all as changed.
+- The list is saved only if the job succeeds, so changes a failed job didn't process
+  are found again by the next run.
