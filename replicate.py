@@ -1,7 +1,8 @@
 """Replicate the tables listed in replication.toml to a GeoParquet mirror.
 
 For each table that is due (per its schedule and the last check recorded in the
-destination's manifest.json):
+destination's manifest.json; a "manual" table only when named with --tables, after its
+initial load):
 
 1. download the whole table with bcdata.to_parquet to a temp file
 2. compare its content_hash, and its catalogue metadata (description, comments,
@@ -129,11 +130,16 @@ STATE_FIELDS = (
 # tell "config needs fixing" apart from "the check could not run"
 EXIT_PROBLEMS_FOUND = 3
 
+# a table's schedule: how long after a check it is due again. A "manual" table is
+# due only for its initial load, then when a run names it (--tables): never in a run
+# of all tables, even with --force, as a large WFS table would be downloaded whole
+MANUAL = "manual"
 SCHEDULES = {
     "daily": timedelta(days=1),
     "weekly": timedelta(days=7),
     "monthly": timedelta(days=30),
     "quarterly": timedelta(days=91),
+    MANUAL: None,
 }
 # scheduled runs start at about the same time each day, so a table checked a little
 # after the start of one run is still due at the start of the run one interval later
@@ -492,9 +498,12 @@ def find_source_problems(config):
 
 
 def is_due(fields, entry, now):
-    """True if the table's last successful check is older than its schedule"""
+    """True if the table has never been checked, or (a scheduled table) its last
+    successful check is older than its schedule"""
     if not entry or not entry.get("checked"):
         return True
+    if fields["schedule"] == MANUAL:
+        return False
     checked = datetime.fromisoformat(entry["checked"])
     return now >= checked + SCHEDULES[fields["schedule"]] - SCHEDULE_TOLERANCE
 
@@ -1944,7 +1953,11 @@ def write_manifest(dest, manifest, now):
 
 
 def run(dest, config, tables=None, force=False, now=None, download=None, table_metadata=None):
-    """Replicate due tables, returning {table: error message} for tables that failed"""
+    """Replicate due tables, returning {table: error message} for tables that failed.
+
+    tables: the tables to check if due (default: all). A manual table is due when
+    named here. force: check scheduled tables even if not due (not manual tables)
+    """
     # whole seconds, as the change log stores _commit_timestamp
     now = (now or datetime.now(tz=UTC)).replace(microsecond=0)
     selected = tables or sorted(config)
@@ -1962,7 +1975,13 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
         entries[table]["replicated"] = False
     if retired:
         write_manifest(dest, manifest, now)
-    due = [t for t in selected if force or is_due(config[t], entries.get(t), now)]
+    named = set(tables or [])
+    due = [
+        t
+        for t in selected
+        if (t in named if config[t]["schedule"] == MANUAL else force)
+        or is_due(config[t], entries.get(t), now)
+    ]
     log.info(f"{len(due)} of {len(selected)} tables due")
     with tempfile.TemporaryDirectory(prefix="bc2parquet_sources_") as workdir:
         own = download is None
@@ -2064,8 +2083,15 @@ def main():
         default=os.environ.get(DEST_ENV),
         help=f"destination URI (default: ${DEST_ENV})",
     )
-    parser.add_argument("--tables", help="comma separated tables to check (default: all)")
-    parser.add_argument("--force", action="store_true", help="check tables even if not due")
+    parser.add_argument(
+        "--tables",
+        help="comma separated tables to check if due (default: all). Named manual tables are due",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="check scheduled tables even if not due (manual tables: name them in --tables)",
+    )
     parser.add_argument(
         "--report",
         help="write failures (with --validate: problems found) to this markdown file",
