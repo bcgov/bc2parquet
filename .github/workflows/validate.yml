@@ -81,11 +81,11 @@ jobs:
         run: bash .github/scripts/connection-failures.sh replicate.log
 
       - name: Upload connection failures
-        if: always() && hashFiles('connection-failures.txt') != ''
+        if: always() && hashFiles('connection-failures.json') != ''
         uses: actions/upload-artifact@v7.0.2
         with:
           name: connection-failures-${{ github.job }}
-          path: connection-failures.txt
+          path: connection-failures.json
           retention-days: 90
 
       - name: Open or update issue
