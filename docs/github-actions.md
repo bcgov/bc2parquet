@@ -27,13 +27,17 @@ FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_fish.pscis_assessment
 This keeps trying for about 5 to 9 minutes. Each request is retried on its own, so a
 block in the middle of a query is covered too.
 
-## GDAL (ogr2ogr)
+## Loading to PostgreSQL with ogr2ogr
 
-GDAL doesn't retry a failed connection: `GDAL_HTTP_MAX_RETRY` only retries HTTP error
-responses (eg 503). Reading a file in place (`/vsicurl/https://...`) fails if any of its
-requests is blocked.
+Download the file first, then load the local file. Don't load from the mirror
+directly (`/vsicurl/https://...`):
 
-Download the file with curl, which can retry any error, then read the local file:
+- GDAL doesn't retry a failed connection (`GDAL_HTTP_MAX_RETRY` only retries HTTP
+  error responses, eg 503), so the load fails if any of its requests is blocked.
+- A retry starts the load again, and a failed load can leave part of the table
+  loaded (ogr2ogr commits in groups of features).
+
+curl can retry any error, and a failed download leaves nothing in the database:
 
 ```bash
 curl -fL --connect-timeout 30 --retry 8 --retry-all-errors --retry-max-time 900 \
@@ -46,8 +50,8 @@ ogr2ogr -f PostgreSQL PG:"$DATABASE_URL" pscis_assessment.parquet
   the wait each time.
 - `--retry-all-errors` needs curl 7.71 or later. GitHub-hosted runners have it.
 - A load reads the whole file anyway, so downloading it first costs no extra
-  traffic.
+  traffic. For a partitioned table, download only the partitions needed (each
+  partition's `path` is in [`manifest.json`](https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/manifest.json)).
 
-To read in place anyway (eg a spatial filter on a large file), wrap the command in a
-retry loop, and set `GDAL_HTTP_CONNECTTIMEOUT=30` so a blocked connection fails in 30
-seconds rather than about 2 minutes.
+For partial reads (eg a spatial filter on a large file), use DuckDB, which retries
+each request.
