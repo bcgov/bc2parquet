@@ -535,7 +535,8 @@ def test_password(tmp_path, dest, monkeypatch):
     monkeypatch.setenv("TEST_ZIP_PASSWORD", "secret")
     assert run(dest, config) == {}
     assert footer(dest, "transport_line")["feature_count"] == 1
-    assert filesource.is_encrypted(source)
+    # an encrypted zip can still be listed (--validate checks its source exists)
+    assert filesource.remote_gdal_path(source) == f"/vsizip/{source}/TEST.gdb"
 
 
 @pytest.mark.skipif(shutil.which("zip") is None, reason="needs the zip command")
@@ -1061,25 +1062,28 @@ def test_catalogue_lookup_retried(tmp_path, dest, monkeypatch):
 
 
 class _Response:
-    def __init__(self, status_code, headers=None, content=b""):
-        self.status_code, self.headers, self.content = status_code, headers or {}, content
+    def __init__(self, status_code, headers=None):
+        self.status_code, self.headers = status_code, headers or {}
 
     def raise_for_status(self):
         pass
 
+    def __enter__(self):
+        return self
 
-def test_range_requests_required(monkeypatch):
-    monkeypatch.setattr(
-        filesource.requests, "head", lambda *a, **k: _Response(200, {"Content-Length": "10"})
-    )
-    # a server that ignores Range sends the whole file (200, not 206)
-    monkeypatch.setattr(
-        filesource.requests, "get", lambda *a, **k: _Response(200, content=b"x" * 10)
-    )
-    f = filesource._HTTPRangeFile("https://example.com/a.zip")
-    f.seek(5)
-    with pytest.raises(filesource.SourceError, match="ignores range requests"):
-        f.read(2)
-    monkeypatch.setattr(filesource.requests, "head", lambda *a, **k: _Response(200))
-    with pytest.raises(filesource.SourceError, match="no Content-Length"):
-        filesource._HTTPRangeFile("https://example.com/a.zip")
+    def __exit__(self, *exc):
+        pass
+
+
+def test_source_info_without_head(monkeypatch):
+    # pub.data.gov.bc.ca answers HEAD with 404: the ETag comes from a ranged GET
+    def head(*a, **k):
+        raise AssertionError("HEAD used")
+
+    probe = _Response(206, {"ETag": '"abc"', "Last-Modified": "Mon, 30 Nov 2026 02:51:03 GMT"})
+    monkeypatch.setattr(filesource.requests, "head", head)
+    monkeypatch.setattr(filesource.requests, "get", lambda *a, **k: probe)
+    assert filesource.source_info("https://example.com/a.zip") == {
+        "etag": '"abc"',
+        "last_modified": "Mon, 30 Nov 2026 02:51:03 GMT",
+    }

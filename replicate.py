@@ -426,8 +426,9 @@ def find_config_problems(text=None, table_metadata=None, wfs=None):
 
 def find_source_problems(config):
     """Check the file sources' tables and columns, reading each source in place (only
-    its directory and table definitions are downloaded). Encrypted sources are only
-    checked to exist (their tables can't be read without extracting them)"""
+    its directory and table definitions are downloaded). Encrypted sources (with
+    source_password) are only checked to exist (their tables can't be read without
+    extracting them)"""
     problems = []
     by_source = {}
     for table, fields in config.items():
@@ -436,12 +437,11 @@ def find_source_problems(config):
     for source, tables in sorted(by_source.items()):
         try:
             path = filesource.remote_gdal_path(source)
-            encrypted = filesource.is_encrypted(source)
         except Exception as e:  # noqa: BLE001 - reported as a problem with each table
             for table in tables:
                 problems.append((table, f"source {source} can't be read: {e}"))
             continue
-        if encrypted:
+        if any("source_password" in config[table] for table in tables):
             continue
         for table in sorted(tables):
             fields = config[table]
@@ -1197,7 +1197,7 @@ class Download:
     def source_state(self, table):
         """A file source's ETag and the table's options, as its manifest entry's
         source_checked records them (None for a WFS table). The downloaded source's
-        ETag, or else one from a HEAD request"""
+        ETag, or else one from a request for its first byte"""
         fields = self.config[table]
         source = fields.get("source")
         if source is None:
