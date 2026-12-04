@@ -133,13 +133,12 @@ EXIT_PROBLEMS_FOUND = 3
 # a table's schedule: how long after a check it is due again. A "manual" table is
 # due only for its initial load, then when a run names it (--tables): never in a run
 # of all tables, even with --force, as a large WFS table would be downloaded whole
-MANUAL = "manual"
 SCHEDULES = {
     "daily": timedelta(days=1),
     "weekly": timedelta(days=7),
     "monthly": timedelta(days=30),
     "quarterly": timedelta(days=91),
-    MANUAL: None,
+    "manual": None,
 }
 # scheduled runs start at about the same time each day, so a table checked a little
 # after the start of one run is still due at the start of the run one interval later
@@ -502,7 +501,7 @@ def is_due(fields, entry, now):
     successful check is older than its schedule"""
     if not entry or not entry.get("checked"):
         return True
-    if fields["schedule"] == MANUAL:
+    if fields["schedule"] == "manual":
         return False
     checked = datetime.fromisoformat(entry["checked"])
     return now >= checked + SCHEDULES[fields["schedule"]] - SCHEDULE_TOLERANCE
@@ -1979,7 +1978,7 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     due = [
         t
         for t in selected
-        if (t in named if config[t]["schedule"] == MANUAL else force)
+        if (t in named if config[t]["schedule"] == "manual" else force)
         or is_due(config[t], entries.get(t), now)
     ]
     log.info(f"{len(due)} of {len(selected)} tables due")
