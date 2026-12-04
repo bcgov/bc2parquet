@@ -7,7 +7,7 @@ license = {text = "Apache-2.0"}
 requires-python = ">=3.11"
 dependencies = [
     "bcdata>=0.19.0",
-    "duckdb>=1.1",
+    "duckdb>=2.0",
     "fit_changedetector>=1.1",
     "geoarrow-pyarrow",
     "geopandas",
