@@ -8,7 +8,7 @@ name: Replicate tables
 # Runs daily, and can be started manually. It needs, in the repository's
 # `replication` environment:
 #
-# - variable BCDATA_REPLICATION_DEST: the destination, eg s3://bucket/prefix
+# - variable BC2PARQUET_DEST: the destination, eg s3://bucket/prefix
 # - variable AWS_ENDPOINT_URL: the S3 endpoint (leave unset for AWS)
 # - secrets AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY: credentials with write
 #   access to the destination
@@ -55,7 +55,7 @@ jobs:
     outputs:
       failed: ${{ steps.replicate.outputs.failed }}
     env:
-      BCDATA_REPLICATION_DEST: ${{ vars.BCDATA_REPLICATION_DEST }}
+      BC2PARQUET_DEST: ${{ vars.BC2PARQUET_DEST }}
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_ENDPOINT_URL: ${{ vars.AWS_ENDPOINT_URL }}
@@ -112,7 +112,7 @@ jobs:
     environment: replication
     timeout-minutes: 240
     env:
-      BCDATA_REPLICATION_DEST: ${{ vars.BCDATA_REPLICATION_DEST }}
+      BC2PARQUET_DEST: ${{ vars.BC2PARQUET_DEST }}
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_ENDPOINT_URL: ${{ vars.AWS_ENDPOINT_URL }}

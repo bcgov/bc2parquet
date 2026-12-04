@@ -2,45 +2,18 @@
 
 [![Lifecycle:Experimental](https://img.shields.io/badge/Lifecycle-Experimental-339999)](https://github.com/bcgov/repomountie/blob/master/doc/lifecycle-badges.md)
 
+Download BC open geographic data to parquet files on object storage and track changes.
+
 **Proof of concept only, a quick prototype generated via prompt**
-
-Script to replicate BC open geographic data listed in `replication.toml` (downloaded with
-[bcdata](https://github.com/bcgov/bcdata_py)) to parquet files on object storage, logging
-what changed in each table between checks. Some tables are read from file geodatabases
-distributed as zip files instead (file sources, eg the Freshwater Atlas and the Digital
-Road Atlas).
-
-- `replication.toml`: the tables to replicate, and how to detect changes in each
-- `replicate.py`: the script, run on a schedule by `.github/workflows/replicate.yml`
-- `filesource.py`: reads file sources, and writes them as `bcdata.to_parquet` writes WFS
-  tables
 
 ## Running
 
-Install the dependencies:
-
-    uv sync
-    export BCDATA_REPLICATION_DEST=s3://bucket/prefix
-    uv run python replicate.py [--tables a,b] [--force]
-
-`BCDATA_REPLICATION_DEST` (or `--dest`, which overrides it) is the mirror location: the
-full URL of an object store prefix, including the bucket or container, or a local folder.
-For example:
-
-| Destination | Example |
-|---|---|
-| S3 (or S3 compatible, see credentials below) | `s3://bucket/prefix` |
-| Azure Blob Storage | `az://container/prefix` |
-| Google Cloud Storage | `gs://bucket/prefix` |
-| local folder | `/tmp/mirror` or `file:///tmp/mirror` |
-
-A value without a scheme is always a local folder. The bucket is never read from
-other environment variables. Everything the script writes goes under this location
-(see [Destination layout](#destination-layout)). Use a separate prefix for trial runs.
+    uv sync  # install dependencies
+    uv run python replicate.py --dest DEST [--tables a,b] [--force]
 
 | Option | |
 |---|---|
-| `--dest` | the destination, overriding `$BCDATA_REPLICATION_DEST` (one of the two is required) |
+| `--dest` | the destination, overriding `$BC2PARQUET_DEST` (one of the two is required) |
 | `--tables` | comma separated tables to check (default: all in `replication.toml`) |
 | `--force` | check tables even if they aren't due |
 | `--report` | write a markdown report to this file: the failed tables and their errors, or with `--validate` the problems found. Written only if there is something to report |
@@ -48,21 +21,21 @@ other environment variables. Everything the script writes goes under this locati
 | `-v` | debug logging |
 | `--validate` | check `replication.toml` against the live WFS instead of replicating (see [Configuration](#configuration)) |
 
-Files are transferred with obstore. Credentials and endpoints (but not the destination) come from each service's
-standard environment variables, eg `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-`AWS_ENDPOINT_URL` for S3 (plus `AWS_ALLOW_HTTP=true` for a plain http endpoint), or
-`AZURE_STORAGE_ACCOUNT_NAME` and `AZURE_STORAGE_ACCOUNT_KEY` for Azure.
+Example `--dest` and `$BC2PARQUET_DEST` values:
+  - `/path/to/my/storage`    - local storage
+  - `s3://<bucket>/<prefix>` - S3/S3 compatible object storage
 
 Exit codes (replication): `0` every due table was checked, `1` one or more tables failed.
 
-### Public access (S3)
+## Object storage
 
-The script uploads without ACLs, so the files are only as public as the bucket allows.
-It sets each file's `Content-Type` (`application/json` or `application/vnd.apache.parquet`)
-so that browsers display the JSON files instead of downloading them.
-To publish the mirror, add a bucket policy that grants anonymous read on the
-destination prefix only. The rest of the bucket stays private. For a destination
-`s3://<bucket>/<prefix>`, save this as `policy.json`:
+Credentials and endpoints (but not the destination) come from the service's
+standard environment variables, eg `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_ENDPOINT_URL` for S3.
+
+For S3, the script uploads without ACLs - files are only as public as the bucket allows.
+This is a bucket policy that grants anonymous read on the destination prefix only (save as
+`policy.json`):
 
 ```json
 {"Version": "2012-10-17",
@@ -75,47 +48,33 @@ destination prefix only. The rest of the bucket stays private. For a destination
  }]}
 ```
 
-Then apply it:
+Applied to NRS object storage with:
 
-    aws s3api get-bucket-policy --bucket <bucket>   # check for an existing policy first
-    aws s3api put-bucket-policy --bucket <bucket> --policy file://policy.json
+    uvx --from 'awscli<1.37' aws s3api get-bucket-policy --bucket <bucket>   # check for an existing policy first
+    uvx --from 'awscli<1.37' aws s3api put-bucket-policy --bucket <bucket> --policy file://policy.json
 
-- `put-bucket-policy` replaces the whole policy. If the bucket already has one, add
-  the statement to its `Statement` list instead.
-- This allows reading files but not listing the bucket. `manifest.json` is the index of
-  the mirror, so listing isn't needed. To allow listing anyway, add an `s3:ListBucket`
-  statement on `arn:aws:s3:::<bucket>` with a condition
-  `{"StringLike": {"s3:prefix": "<prefix>/*"}}`.
-- Check anonymously (no credentials): `curl -sI <endpoint>/<bucket>/<prefix>/manifest.json`
-  should return `200`.
-- Trial runs under the public prefix are public too. Use a separate prefix for them.
-- Dell ECS (eg the NRS objectstore) rejects the checksum headers that AWS CLI 2.23+
-  sends. Use an older CLI for `put-bucket-policy`:
-  `uvx --from 'awscli<1.37' aws s3api put-bucket-policy ...`.
+`put-bucket-policy` replaces the whole policy: if the bucket already has one, add the
+statement to its `Statement` list instead.
 
 ## Configuration
 
-Each table in `replication.toml` has a `schedule` (`daily`, `weekly`, `monthly` or
-`quarterly`) and optional fields controlling change detection. The comments at the top of
-the file describe every field.
+Sources and schedules are configured in `replication.toml` - the comments at the top of the file describe every field.
 
-Records are matched between checks by the table's `primary_key` in
-[bcdata's table metadata](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/table_metadata.toml). A table with no primary key needs `hash_columns`: a key is
-generated from those columns. Each table has one or the other, never both. A generated
-key is:
+Default is to download the named table via `bcdata`. Specify file-based tables via `source`.
 
-- the values of its columns, as a compact JSON array (eg `["W0010","D",9]`, column
-  `_bcdata_key`), when the columns are attributes only: readable in the change log, and
-  the same as DuckDB's `json_array()` of the columns, so records can be looked up in the
-  mirror file
-- a fit_changedetector hash of the columns (column `_bcdata_hash_key`) when they include
-  `geometry`
+Each table requires a key, one of:
+- a primary key: tables from WFS use the primary key from [bcdata's table metadata](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/table_metadata.toml) where available
+- `hash_columns`, for a table with no primary key: a key is generated from those columns.
+  The key is the values of the columns as a compact JSON array (column `_bcdata_key`, eg
+  `["W0010","D",9]`, the same as DuckDB's `json_array()` of the columns), or a
+  fit_changedetector hash (column `_bcdata_hash_key`) when the columns include `geometry`
+
+A table has one or the other, never both.
 
 ### File sources
 
-A table with a `source` is read from a zip file, at a URL or a local path, rather than
-from the WFS. The zip must hold exactly one dataset: a file geodatabase (`.gdb`
-folder), or a GeoPackage, FlatGeobuf or GeoJSON file:
+A table with a `source` is read from a zip file (rather than from the WFS). The zip must
+hold exactly one file geodatabase (`.gdb` folder), GeoPackage, FlatGeobuf or GeoJSON file:
 
 ```toml
 ["whse_basemapping.fwa_lakes_poly"]
@@ -128,8 +87,7 @@ primary_key = "waterbody_poly_id"
   without its schema (matched case-insensitively)
 - `primary_key`: file sources have no entry in bcdata's table metadata, so give the key
   here (or `hash_columns`)
-- `columns`: write only these columns (eg the public portion of a distribution). The
-  geometry is always written
+- `columns`: write only these columns. The geometry is always written
 - `column_types`: types to cast columns to, eg `{ waterbody_poly_id = "int32" }` (arrow
   type names). The Freshwater Atlas stores its ids as doubles. Casts are checked: a value
   the type can't hold (eg `1.5` as an integer) fails the table. Other columns keep the
@@ -156,7 +114,7 @@ size and modification time) and the table's options (`source_table`, `partition_
 downloading the source.
 
 Name a table after its BCGW object (eg `whse_basemapping.fwa_lakes_poly`) only if the
-file's schema matches it. Otherwise name it after the file: the Digital Road Atlas
+file's schema matches it. Otherwise name it after the file: for example, the Digital Road Atlas
 distribution's schema differs from the BCGW's `WHSE_BASEMAPPING.TRANSPORT_LINE`, so its
 tables are `transport_line`, `transport_line_type_code`, ...
 

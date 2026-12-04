@@ -16,7 +16,7 @@ destination's manifest.json):
 
     python replicate.py --dest s3://bucket/prefix [--tables a,b] [--force]
 
-The destination is --dest, or the BCDATA_REPLICATION_DEST environment variable: an
+The destination is --dest, or the BC2PARQUET_DEST environment variable: an
 object store URL (s3://bucket/prefix, az://container/prefix, gs://bucket/prefix) or
 a local folder. Files are transferred with obstore. Credentials and endpoints come
 from the standard environment variables of each service, eg AWS_ACCESS_KEY_ID,
@@ -79,7 +79,7 @@ LOG_FORMAT = "%(asctime)s:%(levelname)s:%(name)s: %(message)s"
 log = logging.getLogger("replicate")
 
 CONFIG_PATH = Path(__file__).resolve().parent / "replication.toml"
-DEST_ENV = "BCDATA_REPLICATION_DEST"
+DEST_ENV = "BC2PARQUET_DEST"
 
 # the mirror's index of tables, also the script's state (last check of each table)
 # the change log and change records files are compressed as bcdata.to_parquet
