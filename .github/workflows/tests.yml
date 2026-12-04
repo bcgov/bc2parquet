@@ -6,6 +6,7 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/tests.yml'
+      - '.pre-commit-config.yaml'
       - 'uv.lock'
       - 'pyproject.toml'
       - '*.py'  # the scripts (replicate.py, filesource.py)
@@ -14,6 +15,7 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/tests.yml'
+      - '.pre-commit-config.yaml'
       - 'uv.lock'
       - 'pyproject.toml'
       - '*.py'  # the scripts (replicate.py, filesource.py)
@@ -23,6 +25,17 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    name: pre-commit
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+      - name: Run pre-commit hooks
+        run: uvx pre-commit run --all-files
   test:
     runs-on: ubuntu-latest
     steps:
@@ -35,9 +48,5 @@ jobs:
           python-version: '3.13'
       - name: Install dependencies
         run: uv sync --locked --extra test
-      - name: Lint with ruff
-        run: |
-          uvx ruff@0.16.3 check .
-          uvx ruff@0.16.3 format --check .
       - name: Run tests
         run: uv run pytest -v
