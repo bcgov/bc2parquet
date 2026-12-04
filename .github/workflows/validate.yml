@@ -55,6 +55,8 @@ jobs:
       MANIFEST_URL: https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/manifest.json
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.0
