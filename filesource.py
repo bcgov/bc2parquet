@@ -262,6 +262,21 @@ def _url_info(url):
         return {"etag": r.headers.get("ETag"), "last_modified": r.headers.get("Last-Modified")}
 
 
+def read_json(source):
+    """A JSON file, from a URL (retried as source requests are) or a local path"""
+    if _is_url(source):
+        return _get_json(source)
+    with open(_local_path(source)) as f:
+        return json.load(f)
+
+
+@stamina.retry(on=_retryable, **RETRY_POLICY)
+def _get_json(url):
+    r = requests.get(url, timeout=REQUEST_TIMEOUT)
+    r.raise_for_status()
+    return r.json()
+
+
 @stamina.retry(on=_retryable, **DOWNLOAD_RETRY_POLICY)
 def _download(url, path):
     """Download url to path. A retry downloads the whole file again"""

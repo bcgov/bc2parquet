@@ -34,9 +34,10 @@ Exit codes:
        --failed-tables if given)
 
 With --validate, the script checks replication.toml against the live WFS instead
-(every table is available, every hash_columns / ignore_columns column exists):
+(every table is available, every hash_columns / ignore_columns column exists). With
+--manifest, file sources unchanged since replication last read them aren't read:
 
-    python replicate.py --validate [--report report.md]
+    python replicate.py --validate [--manifest URL] [--report report.md]
 
     0  the config is valid
     3  problems found (listed in the log, and in --report if given)
@@ -399,19 +400,19 @@ def key_config(table, fields, table_metadata=None):
     return KeyConfig(table_metadata[table]["primary_key"], None, ignore_columns)
 
 
-def find_config_problems(text=None, table_metadata=None, wfs=None):
+def find_config_problems(text=None, table_metadata=None, wfs=None, manifest=None):
     """Check the replication config against the live WFS.
 
     Returns a list of (table, problem description): the config is invalid (see
     load_config), a table is not available via WFS, or a hash_columns /
     ignore_columns column is not in the table. wfs: a bcdata.wfs.BCWFS (default: a
-    new one).
+    new one). manifest: see find_source_problems.
     """
     try:
         config = load_config(text, table_metadata)
     except ConfigError as e:
         return [("replication.toml", str(e))]
-    problems = find_source_problems(config)
+    problems = find_source_problems(config, manifest)
     wfs_tables = {t: f for t, f in config.items() if "source" not in f}
     if not wfs_tables:
         return problems
@@ -433,17 +434,35 @@ def find_config_problems(text=None, table_metadata=None, wfs=None):
     return problems
 
 
-def find_source_problems(config):
+def find_source_problems(config, manifest=None):
     """Check the file sources' tables and columns, reading each source in place (only
     its directory and table definitions are downloaded). Encrypted sources (with
     source_password) are only checked to exist (their tables can't be read without
-    extracting them)"""
+    extracting them).
+
+    manifest: the mirror's manifest (read_manifest), to check only the tables whose
+    source or options changed since replication last read them (source_checked).
+    Reading a source in place takes many requests, and the object storage most
+    sources are on refuses connections from GitHub runners after many requests
+    """
     problems = []
     by_source = {}
     for table, fields in config.items():
         if "source" in fields:
             by_source.setdefault(fields["source"], []).append(table)
+    entries = (manifest or {}).get("tables", {})
     for source, tables in sorted(by_source.items()):
+        if manifest is not None:
+            try:
+                info = filesource.source_info(source)
+            except Exception as e:  # noqa: BLE001 - reported as a problem with each table
+                for table in tables:
+                    problems.append((table, f"source {source} can't be read: {e}"))
+                continue
+            tables = [t for t in tables if not _checked(config[t], entries.get(t), info)]
+            if not tables:
+                log.info(f"{source}: unchanged since replicated, not read")
+                continue
         try:
             path = filesource.remote_gdal_path(source)
         except Exception as e:  # noqa: BLE001 - reported as a problem with each table
@@ -1305,10 +1324,7 @@ class Download:
             if source not in self.source_info:
                 self.source_info[source] = filesource.source_info(source)
             info = self.source_info[source]
-        return {
-            "source_etag": info.get("etag"),
-            "options": {k: fields.get(k) for k in SOURCE_OPTIONS},
-        }
+        return source_state(fields, info)
 
     def close(self):
         self.sources.close()
@@ -1323,6 +1339,24 @@ SOURCE_OPTIONS = (
     "column_types",
     "catalogue",
 )
+
+
+def source_state(fields, info):
+    """A file source table's state, as its manifest entry's source_checked records
+    it: the source's ETag (from filesource.source_info) and the table's options"""
+    return {
+        "source_etag": info.get("etag"),
+        "options": {k: fields.get(k) for k in SOURCE_OPTIONS},
+    }
+
+
+def _checked(fields, entry, info):
+    """Whether replication last read the table from this version of its source, with
+    these options (source_checked), so validation needn't read it. Not for a table
+    with hash_columns or ignore_columns, which source_checked doesn't record"""
+    if "hash_columns" in fields or "ignore_columns" in fields or not info.get("etag"):
+        return False
+    return (entry or {}).get("source_checked") == source_state(fields, info)
 
 
 def source_unchanged(dest, table, download):
@@ -1918,9 +1952,14 @@ def read_manifest(dest):
     manifest = dest.read_json(MANIFEST)
     if not manifest:
         return {"manifest_version": MANIFEST_VERSION, "tables": {}}
+    return _flatten_manifest(manifest, dest.url(MANIFEST))
+
+
+def _flatten_manifest(manifest, location):
+    """A manifest with each table's replication state fields beside its others"""
     if manifest.get("manifest_version") != MANIFEST_VERSION:
         raise ValueError(
-            f"{dest.url(MANIFEST)}: manifest_version {manifest.get('manifest_version')}, "
+            f"{location}: manifest_version {manifest.get('manifest_version')}, "
             f"this script writes version {MANIFEST_VERSION}"
         )
     for table, entry in manifest["tables"].items():
@@ -2057,9 +2096,23 @@ def write_problems_report(problems, path):
     Path(path).write_text("\n".join(lines) + "\n")
 
 
-def validate(report=None):
-    """Check the config against the live WFS, exiting EXIT_PROBLEMS_FOUND if invalid"""
-    problems = find_config_problems()
+def fetch_manifest(location):
+    """The mirror's manifest.json, from a URL (eg the public mirror's, needing no
+    credentials) or a local path, as read_manifest gives it"""
+    return _flatten_manifest(filesource.read_json(location), location)
+
+
+def validate(report=None, manifest=None):
+    """Check the config against the live WFS, exiting EXIT_PROBLEMS_FOUND if invalid.
+    manifest: the mirror's manifest.json (URL or path), so file sources unchanged
+    since replication last read them aren't read again (see find_source_problems)"""
+    if manifest is not None:
+        try:
+            manifest = fetch_manifest(manifest)
+        except Exception as e:  # noqa: BLE001 - check every source instead
+            log.warning(f"manifest not read, checking every file source: {e}")
+            manifest = None
+    problems = find_config_problems(manifest=manifest)
     for table, problem in problems:
         log.error(f"{table}: {problem}")
     if problems:
@@ -2104,13 +2157,18 @@ def main():
         action="store_true",
         help="check replication.toml against the live WFS, instead of replicating",
     )
+    parser.add_argument(
+        "--manifest",
+        help="with --validate: the mirror's manifest.json (URL or path), to read only "
+        "the file sources that changed since they were replicated",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(
         stream=sys.stderr, level=logging.DEBUG if args.verbose else logging.INFO, format=LOG_FORMAT
     )
     if args.validate:
-        validate(args.report)
+        validate(args.report, args.manifest)
         return
     if not args.dest:
         parser.error(f"no destination: use --dest or set ${DEST_ENV}")

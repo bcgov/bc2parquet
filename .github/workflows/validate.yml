@@ -2,7 +2,10 @@ name: Validate replication config
 
 # Check replication.toml against the live WFS and BC Data Catalogue: every table must
 # still be available, and every hash_columns / ignore_columns column must still exist
-# (primary keys come from bcdata's table metadata, which bcdata validates).
+# (primary keys come from bcdata's table metadata, which bcdata validates). File
+# sources are read only if they changed since replication last read them, or their
+# options did (the mirror's public manifest.json records both): reading a source takes
+# many requests, and its object storage refuses runners' connections after many.
 #
 # - pull requests changing the config: fail the check if problems are found
 # - weekly schedule / manual run / push to main changing the config: open an issue
@@ -49,6 +52,7 @@ jobs:
       ISSUE_TITLE: Replication config validation failed
       GH_TOKEN: ${{ github.token }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      MANIFEST_URL: https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/manifest.json
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -67,7 +71,8 @@ jobs:
         run: |
           set +e
           # the log is kept for the connection failures step
-          uv run python replicate.py --validate --report report.md 2>&1 | tee replicate.log
+          uv run python replicate.py --validate --manifest "$MANIFEST_URL" --report report.md 2>&1 \
+            | tee replicate.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then
             exit "$status"

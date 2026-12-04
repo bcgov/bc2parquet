@@ -147,11 +147,19 @@ column_types = { linear_feature_id = "int64", watershed_group_id = "int32" }
 
 Check the config against the live services:
 
-    uv run python replicate.py --validate [--report report.md]
+    uv run python replicate.py --validate [--manifest URL] [--report report.md]
 
 This checks that every WFS table exists, every `hash_columns` and `ignore_columns` column
 exists, and every `catalogue` has a record. File sources are read in place (only the zip's directory and
 table definitions are downloaded). Encrypted sources are only checked to exist.
+
+With `--manifest` (the mirror's `manifest.json`, a URL or path), a file source table is
+read only if its source changed (its ETag) or its options did since replication last
+read it, as the manifest's `source_checked` records. Tables with `hash_columns` or
+`ignore_columns` are always read, since `source_checked` doesn't record them. Reading a
+source in place takes many requests, and the object storage most sources are on
+refuses connections from GitHub runners after many. If the manifest can't be read,
+every source is read.
 
 Exit codes: `0` valid, `3` problems found, anything else: the check could not run.
 
