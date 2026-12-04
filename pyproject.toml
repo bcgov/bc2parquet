@@ -19,6 +19,7 @@ dependencies = [
     "pyproj",
     "requests",
     "shapely>=2.1",
+    "stamina",
 ]
 
 [project.optional-dependencies]
