@@ -56,9 +56,10 @@ import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from functools import cache
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import bcdata
 import duckdb
@@ -146,12 +147,18 @@ SCHEDULES = {
 # scheduled runs start at about the same time each day, so a table checked a little
 # after the start of one run is still due at the start of the run one interval later
 SCHEDULE_TOLERANCE = timedelta(hours=12)
+# a weekly or monthly table may have a day (a weekday, or a day of the month): it's
+# then due if not checked since that day began, in this time zone, whenever its last
+# check was
+SCHEDULE_TIMEZONE = ZoneInfo("America/Vancouver")
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 # the fields a table's entry in replication.toml may have (load_config rejects
-# others). The first five apply to every table; the rest are SOURCE_FIELDS, plus
+# others). The first six apply to every table; the rest are SOURCE_FIELDS, plus
 # "source" itself, whose presence makes the table a file source
 FIELDS = {
     "schedule",
+    "day",
     "hash_columns",
     "ignore_columns",
     "allow_duplicates",
@@ -263,6 +270,8 @@ def load_config(text=None, table_metadata=None):
                 f"{table}: schedule must be one of {list(SCHEDULES)}, "
                 f"got {fields.get('schedule')!r}"
             )
+        if "day" in fields:
+            _check_day(table, fields)
         if not isinstance(fields.get("rekey", False), bool):
             raise ConfigError(f"{table}: rekey must be true or false")
         if "source" in fields:
@@ -314,11 +323,28 @@ def load_config(text=None, table_metadata=None):
     schedules = {}
     for table, fields in tables.items():
         if "source" in fields:
-            schedules.setdefault(fields["source"], {})[table] = fields["schedule"]
+            schedule = fields["schedule"]
+            if "day" in fields:
+                schedule += f" ({fields['day']})"
+            schedules.setdefault(fields["source"], {})[table] = schedule
     for source, by_table in schedules.items():
         if len(set(by_table.values())) > 1:
             raise ConfigError(f"tables with source {source} must share a schedule: {by_table}")
     return tables
+
+
+def _check_day(table, fields):
+    """Check a table's day: a weekday for a weekly table, 1 to 28 for a monthly one"""
+    day = fields["day"]
+    if fields["schedule"] == "weekly":
+        if day not in WEEKDAYS:
+            raise ConfigError(f"{table}: day must be a weekday (eg monday), got {day!r}")
+    elif fields["schedule"] == "monthly":
+        # 28 at most, so every month has the day
+        if type(day) is not int or not 1 <= day <= 28:
+            raise ConfigError(f"{table}: day must be a day of the month, 1 to 28, got {day!r}")
+    else:
+        raise ConfigError(f"{table}: day applies only to weekly and monthly schedules")
 
 
 def _check_source_fields(table, fields):
@@ -519,13 +545,31 @@ def find_source_problems(config, manifest=None):
 
 def is_due(fields, entry, now):
     """True if the table has never been checked, or (a scheduled table) its last
-    successful check is older than its schedule"""
+    successful check is older than its schedule: before its day last began, if it has
+    one"""
     if not entry or not entry.get("checked"):
         return True
     if fields["schedule"] == "manual":
         return False
     checked = datetime.fromisoformat(entry["checked"])
+    if "day" in fields:
+        return checked < day_start(fields, now)
     return now >= checked + SCHEDULES[fields["schedule"]] - SCHEDULE_TOLERANCE
+
+
+def day_start(fields, now):
+    """The start (midnight in SCHEDULE_TIMEZONE) of the most recent occurrence of a
+    table's day, at or before now"""
+    today = now.astimezone(SCHEDULE_TIMEZONE).date()
+    day = fields["day"]
+    if fields["schedule"] == "weekly":
+        date = today - timedelta(days=(today.weekday() - WEEKDAYS.index(day)) % 7)
+    elif today.day >= day:
+        date = today.replace(day=day)
+    else:
+        # last month's
+        date = (today.replace(day=1) - timedelta(days=1)).replace(day=day)
+    return datetime.combine(date, time(), tzinfo=SCHEDULE_TIMEZONE)
 
 
 # ---------------------------------------------------------------------------

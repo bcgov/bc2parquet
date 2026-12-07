@@ -629,6 +629,17 @@ def test_shared_source_schedule():
         replicate.load_config(text, table_metadata={})
 
 
+def test_shared_source_day():
+    text = (
+        '["a"]\nschedule = "weekly"\nday = "monday"\nsource = "/x.zip"\nprimary_key = "id"\n'
+        '["b"]\nschedule = "weekly"\nsource = "/x.zip"\nprimary_key = "id"\n'
+    )
+    with pytest.raises(replicate.ConfigError, match="must share a schedule"):
+        replicate.load_config(text, table_metadata={})
+    text = text.replace('weekly"\nsource', 'weekly"\nday = "monday"\nsource')
+    assert replicate.load_config(text, table_metadata={})["b"]["day"] == "monday"
+
+
 def test_find_source_problems(tmp_path):
     source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])})
     config = {
