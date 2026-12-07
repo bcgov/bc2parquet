@@ -13,6 +13,12 @@
 #                 daily | weekly | monthly | quarterly | manual
 #                 manual: loaded by the next run once added, then checked only when
 #                 a run names it (the workflow's tables input, or --tables)
+#   day           weekly or monthly tables: check the table on this day, a day of
+#                 the week (eg "monday") or a day of the month (1 to 28). It is due
+#                 if not checked since the day began (Pacific time), so the first run
+#                 that day checks it, a table that misses its day is checked by the
+#                 next run, and checks on other days don't move it. Without a day, a
+#                 table is due a week or 30 days after its last check.
 #   hash_columns  for tables with no primary_key in table_metadata.toml: the columns
 #                 a key is generated from, for change detection: their values (logged
 #                 as a JSON array, eg ["W0010","D",9]), or a hash when "geometry" is

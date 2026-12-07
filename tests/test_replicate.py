@@ -138,6 +138,13 @@ def test_bundled_config_is_valid():
         ('["whse_test.hashed"]\nschedule = "weekly"\nhash_columns = ["A"]', "lowercase"),
         ('["whse_test.keyed"]\nschedule = "weekly"\nquery = "x"', "Unknown field"),
         ('["whse_test.keyed"]\nschedule = "weekly"\nrekey = 1', "true or false"),
+        ('["whse_test.keyed"]\nschedule = "weekly"\nday = "mon"', "must be a day of the week"),
+        ('["whse_test.keyed"]\nschedule = "weekly"\nday = 1', "must be a day of the week"),
+        ('["whse_test.keyed"]\nschedule = "monthly"\nday = 29', "1 to 28"),
+        ('["whse_test.keyed"]\nschedule = "monthly"\nday = "monday"', "1 to 28"),
+        ('["whse_test.keyed"]\nschedule = "monthly"\nday = true', "1 to 28"),
+        ('["whse_test.keyed"]\nschedule = "daily"\nday = "monday"', "only to weekly and monthly"),
+        ('["whse_test.keyed"]\nschedule = "manual"\nday = 1', "only to weekly and monthly"),
         ('["WHSE_TEST.KEYED"]\nschedule = "weekly"', "lowercase"),
         (
             '["whse_test.keyed"]\nschedule = "weekly"\nallow_duplicates = true',
@@ -179,6 +186,60 @@ def test_is_due():
     # checked a little after the start of last week's run: still due this week
     checked = {"checked": (NOW - timedelta(days=7) + timedelta(minutes=20)).isoformat()}
     assert replicate.is_due(fields, checked, NOW)
+
+
+def pacific(*args):
+    return datetime(*args, tzinfo=replicate.SCHEDULE_TIMEZONE)
+
+
+def checked_at(*args):
+    return {"checked": pacific(*args).astimezone(UTC).isoformat()}
+
+
+def test_is_due_weekday():
+    fields = {"schedule": "weekly", "day": "monday"}
+    run = pacific(2026, 12, 7, 2, 20)  # Monday
+    assert replicate.is_due(fields, checked_at(2026, 12, 4, 2, 20), run)
+    assert replicate.is_due(fields, checked_at(2026, 12, 6, 23, 59, 59), run)
+    # already checked today, eg by a manual run
+    assert not replicate.is_due(fields, checked_at(2026, 12, 7, 0, 0), run)
+    # checked Monday afternoon: due next Monday, not before
+    checked = checked_at(2026, 12, 7, 13, 30)
+    assert not replicate.is_due(fields, checked, pacific(2026, 12, 13, 23, 0))
+    assert replicate.is_due(fields, checked, pacific(2026, 12, 14, 2, 20))
+    # missed Monday (eg the check failed): due on Tuesday
+    assert replicate.is_due(fields, checked_at(2026, 11, 30, 2, 20), pacific(2026, 12, 8, 2, 20))
+    # checked on Thursday by a forced run: not due again until Monday
+    checked = checked_at(2026, 12, 10, 13, 0)
+    assert not replicate.is_due(fields, checked, pacific(2026, 12, 13, 2, 20))
+    assert replicate.is_due(fields, checked, pacific(2026, 12, 14, 2, 20))
+
+
+def test_is_due_day_of_month():
+    fields = {"schedule": "monthly", "day": 1}
+    run = pacific(2026, 12, 1, 2, 20)
+    assert replicate.is_due(fields, checked_at(2026, 11, 1, 2, 20), run)
+    assert not replicate.is_due(fields, checked_at(2026, 12, 1, 0, 0), run)
+    # checked on 20 November: due from 1 December, and still due on the 31st
+    assert replicate.is_due(fields, checked_at(2026, 11, 20, 2, 20), pacific(2026, 12, 31, 2, 20))
+    assert not replicate.is_due(
+        fields, checked_at(2026, 12, 2, 2, 20), pacific(2026, 12, 31, 2, 20)
+    )
+    # before the 15th of January: December's 15th counts
+    fields = {"schedule": "monthly", "day": 15}
+    checked = checked_at(2026, 12, 20, 2, 20)
+    assert not replicate.is_due(fields, checked, pacific(2027, 1, 14, 23, 59))
+    assert replicate.is_due(fields, checked, pacific(2027, 1, 15, 0, 0))
+
+
+def test_day_start():
+    # midnight Pacific, whatever the offset from UTC
+    fields = {"schedule": "weekly", "day": "monday"}
+    start = replicate.day_start(fields, datetime(2026, 7, 8, 12, 0, tzinfo=UTC))
+    assert start == pacific(2026, 7, 6)
+    # a run late on Sunday UTC is still Sunday in Pacific time: last Monday counts
+    start = replicate.day_start(fields, pacific(2026, 12, 13, 20, 0).astimezone(UTC))
+    assert start == pacific(2026, 12, 7)
 
 
 def test_is_due_manual():

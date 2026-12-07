@@ -115,7 +115,7 @@ primary_key = "waterbody_poly_id"
 | `catalogue` | a BCGW object (eg `whse_basemapping.fwa_lakes_poly`) whose BC Data Catalogue record describes the table |
 | `source_password` | the environment variable holding the zip's password |
 
-- Tables sharing a source must share a schedule. The source is downloaded once per run.
+- Tables sharing a source must share a schedule (and `day`). The source is downloaded once per run.
 - The source isn't downloaded while its ETag and the table's options are unchanged.
 - Encrypted zips are extracted (GDAL can't read them), and the downloaded zip deleted.
 - Name a table after its BCGW object only if the file's schema matches it. Otherwise
@@ -171,7 +171,13 @@ finds problems.
 ## How it works
 
 Each run reads `manifest.json` and checks the tables that are due. Schedules have 12
-hours' slack, so a weekly table is checked at the same daily run each week.
+hours' slack, so a weekly table is checked at the same daily run each week, until a check
+at another time (a manual run, or a retry the next day) moves it.
+
+A weekly or monthly table with a `day` (eg `day = "monday"`, or `day = 1` for the first
+of the month) is due if it hasn't been checked since that day began, in Pacific time.
+The first run on that day checks it, a table that misses its day is checked by the next
+run, and checks on other days don't move it.
 
 A table with `schedule = "manual"` is loaded by the next run after it is added, then
 checked only when a run names it (`--tables`, or the workflow's `tables` input). A
