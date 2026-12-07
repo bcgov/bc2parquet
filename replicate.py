@@ -147,7 +147,7 @@ SCHEDULES = {
 # scheduled runs start at about the same time each day, so a table checked a little
 # after the start of one run is still due at the start of the run one interval later
 SCHEDULE_TOLERANCE = timedelta(hours=12)
-# a weekly or monthly table may have a day (a weekday, or a day of the month): it's
+# a weekly or monthly table may have a day (a day of the week, or of the month): it's
 # then due if not checked since that day began, in this time zone, whenever its last
 # check was
 SCHEDULE_TIMEZONE = ZoneInfo("America/Vancouver")
@@ -334,11 +334,12 @@ def load_config(text=None, table_metadata=None):
 
 
 def _check_day(table, fields):
-    """Check a table's day: a weekday for a weekly table, 1 to 28 for a monthly one"""
+    """Check a table's day: a day of the week for a weekly table, 1 to 28 for a
+    monthly one"""
     day = fields["day"]
     if fields["schedule"] == "weekly":
         if day not in WEEKDAYS:
-            raise ConfigError(f"{table}: day must be a weekday (eg monday), got {day!r}")
+            raise ConfigError(f"{table}: day must be a day of the week (eg monday), got {day!r}")
     elif fields["schedule"] == "monthly":
         # 28 at most, so every month has the day
         if type(day) is not int or not 1 <= day <= 28:
