@@ -35,22 +35,18 @@ SELECT decode(value) FROM parquet_kv_metadata('whse_fish.pscis_assessment_svw.pa
 WHERE decode(key) = 'bcdata';
 ```
 
+bcdata's [`footer.schema.json`](https://github.com/bcgov/bcdata_py/blob/v0.21.0/src/bcdata/schemas/footer.schema.json) describes its fields (the
+tests check every file written against it). File sources add fields of their own:
+
 | Field | |
 |---|---|
-| `source` | the table name |
-| `feature_count` | number of records |
-| `downloaded` | download time (UTC) |
-| `primary_key` | the primary key, if any |
-| `schema_hash`, `content_hash` | hashes of the schema, and of the schema and every value |
-| `description`, `comments`, `columns`, `catalogue` | from the BC Data Catalogue record |
-| `bcdata_version`, `integer_columns_inferred` | WFS tables only |
-| `source_url`, `source_table`, `source_etag`, `source_last_modified` | file sources only: the zip and its version |
-| `bc2parquet_commit` | file sources only: the [bc2parquet](https://github.com/bcgov/bc2parquet) commit that wrote the file |
-| `columns_selected` | the columns written, if not every column (`columns` or `exclude_columns`) |
-| `column_types`, `partition` | file sources only: the options used |
+| `source_url`, `source_table`, `source_etag`, `source_last_modified` | the zip and its version |
+| `column_types`, `partition` | the options used |
+| `bc2parquet_commit` | the [bc2parquet](https://github.com/bcgov/bc2parquet) commit that wrote the file |
 
-See [bcdata's `parquet.py`](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/parquet.py)
-for how the hashes are computed.
+bcdata's `schema_hash` and `ContentHasher`
+([`parquet.py`](https://github.com/bcgov/bcdata_py/blob/v0.21.0/src/bcdata/parquet.py))
+compute the hashes, for WFS tables and file sources alike.
 
 ## `manifest.json`
 

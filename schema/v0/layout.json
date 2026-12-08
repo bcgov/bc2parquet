@@ -1,7 +1,7 @@
 {
   "$id": "layout.json",
   "title": "bc2parquet mirror layout",
-  "description": "Every file a bc2parquet mirror holds. Paths are relative to the mirror's root. {table} is a table's lowercase name (eg whse_fish.pscis_assessment_svw), {partition} the name of one of its partitions. A file's schema, if it has one, is in this folder. The data files' footer metadata, their generated keys and the content hashes follow bcdata; what counts as a change follows fit_changedetector. Each change log row records the bcdata and fit_changedetector versions, and the bc2parquet commit, that produced it. This is version 0: the layout and schemas can change without a new version while bc2parquet is in alpha.",
+  "description": "Every file a bc2parquet mirror holds. Paths are relative to the mirror's root. {table} is a table's lowercase name (eg whse_fish.pscis_assessment_svw), {partition} the name of one of its partitions. A file's schema, if it has one, is in this folder. The data files' footer metadata and content hashes follow bcdata (its footer.schema.json); what counts as a change follows fit_changedetector. Each change log row records the bcdata and fit_changedetector versions, and the bc2parquet commit, that produced it. This is version 0: the layout and schemas can change without a new version while bc2parquet is in alpha.",
   "files": [
     {
       "path": "manifest.json",
@@ -11,13 +11,15 @@
     },
     {
       "path": "{table}/{table}.parquet",
-      "description": "Latest copy of a table, with its own columns. GeoParquet 2.0, or plain Parquet for a table without a geometry. The footer's bcdata key describes the download (bcdata's format, see docs/files.md).",
-      "format": "parquet"
+      "description": "Latest copy of a table, with its own columns. GeoParquet 2.0, or plain Parquet for a table without a geometry. The footer's bcdata key describes the download, as bcdata's footer.schema.json describes it.",
+      "format": "parquet",
+      "schema": "https://github.com/bcgov/bcdata_py/blob/v0.21.0/src/bcdata/schemas/footer.schema.json"
     },
     {
       "path": "{table}/{table}/{partition}.parquet",
       "description": "Instead of {table}/{table}.parquet, for a partitioned table: one file per partition, as the manifest lists them.",
-      "format": "parquet"
+      "format": "parquet",
+      "schema": "https://github.com/bcgov/bcdata_py/blob/v0.21.0/src/bcdata/schemas/footer.schema.json"
     },
     {
       "path": "{table}/changes.parquet",

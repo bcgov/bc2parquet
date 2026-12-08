@@ -10,7 +10,7 @@ dependencies = [
     # bcdata and fit_changedetector are upper-bounded: a new release can change the
     # published files (their footer, keys and hashes, and what counts as a change),
     # so raising a bound means checking schema/v0
-    "bcdata>=0.20.0,<0.21",
+    "bcdata>=0.21.0,<0.22",
     "duckdb>=2.0",
     "fit_changedetector>=1.1,<2",
     "geoarrow-pyarrow",
