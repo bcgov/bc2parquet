@@ -108,7 +108,7 @@ The change log: one row per `initial`, `metadata` or `changed` check.
 | `previous_*`, `current_*` | | `content_hash`, `schema_hash`, `feature_count` and `downloaded` of the two files |
 | `inserted`, `deleted`, `updated`, `unchanged` | int64 | record counts (`changed` only) |
 | `inserted_keys`, `deleted_keys`, `updated_keys` | list\<key\> | keys of the changed records |
-| `inserted_bbox`, `deleted_bbox`, `updated_bbox_previous`, `updated_bbox_current` | list\<struct\> | bounding box (`xmin`, `ymin`, `xmax`, `ymax`, EPSG:3005) of each record in the key list: where inserted records are, where deleted records were, and both for updated records. Null for a record without geometry, and for tables without geometry |
+| `changed_tiles` | list\<struct\> | where the changed records are: for each 10 km tile with changes, its bounds (`xmin`, `ymin`, `xmax`, `ymax`, EPSG:3005) and the number of records `inserted`, `deleted` and `updated` in it. A record is counted in every tile it touches: inserted records where they are, deleted records where they were, updated records in both. Tiles are aligned to the Hectares BC 100 m grid. Null when no changed record has a geometry |
 | `duplicates`, `duplicate_keys_previous`, `duplicate_keys_current` | | records not compared (`allow_duplicates` only) |
 | `columns_added`, `columns_removed` | list\<string\> | |
 | `columns_retyped` | string | JSON: `{column: [previous type, new type]}` |
@@ -162,16 +162,14 @@ WHERE stream_crossing_id IN (
 );
 ```
 
-Where records were deleted (each key's bounding box is in the same position in its list,
-so unnest them together):
+Where records changed, as the number of changes in each tile over the whole log:
 
 ```sql
 INSTALL spatial; LOAD spatial;
-SELECT _commit_timestamp, id, ST_MakeEnvelope(bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax) AS area
-FROM (
-    SELECT _commit_timestamp, unnest(deleted_keys) AS id, unnest(deleted_bbox) AS bbox
-    FROM 'changes.parquet'
-);
+SELECT ST_MakeEnvelope(t.xmin, t.ymin, t.xmax, t.ymax) AS tile,
+       sum(t.inserted) AS inserted, sum(t.deleted) AS deleted, sum(t.updated) AS updated
+FROM (SELECT unnest(changed_tiles) AS t FROM 'changes.parquet')
+GROUP BY ALL;
 ```
 
 For a generated key of attribute columns (`_bcdata_key`), match with DuckDB's

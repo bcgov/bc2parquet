@@ -45,10 +45,12 @@ With --validate, the script checks replication.toml against the live WFS instead
 """
 
 import argparse
+import collections
 import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -64,9 +66,11 @@ from zoneinfo import ZoneInfo
 import bcdata
 import duckdb
 import geopandas
+import numpy
 import pandas
 import pyarrow
 import pyarrow.parquet as pq
+import shapely
 from bcdata.parquet import ZSTD_LEVEL, DownloadCheckError
 
 import filesource
@@ -894,24 +898,46 @@ def _key_list(values):
     return [v.item() if hasattr(v, "item") else v for v in sorted(values)]
 
 
-def _bboxes(df, key, keys):
-    """{key: [xmin, ymin, xmax, ymax] or None (no geometry)} of the records of df
-    with the given keys. Each key must be on one record of df: with duplicates, the
-    last record's box would be returned, so callers pass the first record per key"""
+def tile_indexes(geometries):
+    """The tiles (TILE_SIZE squares from TILE_ORIGIN) each geometry intersects: a set
+    of (column, row) for each, empty for a missing or empty geometry. A geometry on a
+    tile edge is in the tile above or to the right of it"""
+    x0, y0 = TILE_ORIGIN
+    result = []
+    for geometry, (xmin, ymin, xmax, ymax) in zip(geometries, shapely.bounds(geometries)):
+        if math.isnan(xmin):
+            result.append(set())
+            continue
+        c0, r0 = math.floor((xmin - x0) / TILE_SIZE), math.floor((ymin - y0) / TILE_SIZE)
+        c1 = max(c0, math.ceil((xmax - x0) / TILE_SIZE) - 1)
+        r1 = max(r0, math.ceil((ymax - y0) / TILE_SIZE) - 1)
+        tiles = [(c, r) for c in range(c0, c1 + 1) for r in range(r0, r1 + 1)]
+        if len(tiles) > 1:
+            # the tiles the geometry touches, not every tile its bounding box covers
+            xs = numpy.array([x0 + c * TILE_SIZE for c, _ in tiles])
+            ys = numpy.array([y0 + r * TILE_SIZE for _, r in tiles])
+            boxes = shapely.box(xs, ys, xs + TILE_SIZE, ys + TILE_SIZE)
+            tiles = [t for t, hit in zip(tiles, shapely.intersects(geometry, boxes)) if hit]
+        result.append(set(tiles))
+    return result
+
+
+def _tiles_by_key(df, key, keys):
+    """{key: set of tile indexes} of the records of df with the given keys. Each key
+    must be on one record of df (callers pass the first record per key)"""
     rows = df[df[key].isin(keys)]
-    bounds = rows.geometry.bounds.to_numpy()
-    return {
-        (k.item() if hasattr(k, "item") else k): (None if pandas.isna(b).any() else b.tolist())
-        for k, b in zip(rows[key], bounds)
-    }
+    geometry = rows.geometry
+    if geometry.crs is not None and geometry.crs != TILE_CRS:
+        geometry = geometry.to_crs(TILE_CRS)
+    return dict(zip(rows[key], tile_indexes(geometry.to_numpy())))
 
 
 def diff_files(path_a, path_b, keys):
     """Diff two mirror files, returning a summary dict: the change log's counts and
-    keys columns, plus "bboxes" (not a change log column): the bounding box of each
-    changed record, {change: {key: box}}, or None for a table without geometry.
-    log_change turns "bboxes" into the bbox columns (see BBOX_COLUMNS). keys is the
-    table's KeyConfig.
+    keys columns, plus "tiles" (not a change log column): the number of changed records
+    in each tile, {(column, row): Counter({change: count})}, or None for a table without
+    geometry. log_change turns "tiles" into changed_tiles (see tile_column). keys is
+    the table's KeyConfig.
 
     With allow_duplicates, records sharing a generated key with an earlier record in
     the same file can't be paired between files. As in fit_changedetector, the first
@@ -954,17 +980,24 @@ def diff_files(path_a, path_b, keys):
         modified |= set(diff[t][key])
     dup_a = df_a[key].duplicated(keep="first")
     dup_b = df_b[key].duplicated(keep="first")
-    bboxes = None
+    tiles = None
     if is_spatial(path_a) or is_spatial(path_b):
-        # the previous location of deleted records, the current location of inserted
-        # ones, and both for updated records (the first record with each key, as
-        # compared)
-        bboxes = {
-            "inserted": _bboxes(df_b[~dup_b], key, new),
-            "deleted": _bboxes(df_a[~dup_a], key, deleted),
-            "updated_previous": _bboxes(df_a[~dup_a], key, modified),
-            "updated_current": _bboxes(df_b[~dup_b], key, modified),
+        # where inserted records are, where deleted records were, and both for updated
+        # records (the first record with each key, as compared). A record is counted
+        # once in each tile it touches
+        first_a, first_b = df_a[~dup_a], df_b[~dup_b]
+        previous = _tiles_by_key(first_a, key, modified)
+        current = _tiles_by_key(first_b, key, modified)
+        found = {
+            "inserted": _tiles_by_key(first_b, key, new),
+            "deleted": _tiles_by_key(first_a, key, deleted),
+            "updated": {k: previous.get(k, set()) | current.get(k, set()) for k in modified},
         }
+        tiles = collections.defaultdict(collections.Counter)
+        for change, by_key in found.items():
+            for record_tiles in by_key.values():
+                for tile in record_tiles:
+                    tiles[tile][change] += 1
 
     # records (not rows): an updated record is counted once. Generated keys are
     # fit_changedetector hashes of hash_columns
@@ -982,7 +1015,7 @@ def diff_files(path_a, path_b, keys):
         "dropped_null_geometry_previous": dropped["previous"],
         "dropped_null_geometry_current": dropped["current"],
         "fit_changedetector_version": fcd.__version__,
-        "bboxes": bboxes,
+        "tiles": tiles,
     }
     if keys.allow_duplicates:
         # one key per record not compared (only the first record with a key is),
@@ -1001,7 +1034,6 @@ def change_log_schema(key_type):
     """Schema of a table's change log, given the arrow type of its key"""
     string, count, flag = pyarrow.string(), pyarrow.int64(), pyarrow.bool_()
     keys, strings = pyarrow.list_(key_type), pyarrow.list_(string)
-    bboxes = pyarrow.list_(BBOX_TYPE)
     return pyarrow.schema(
         [
             ("_commit_timestamp", pyarrow.timestamp("s", tz="UTC")),
@@ -1028,14 +1060,10 @@ def change_log_schema(key_type):
             ("inserted_keys", keys),
             ("deleted_keys", keys),
             ("updated_keys", keys),
-            # the bounding box (EPSG:3005) of each record in the keys list of the same
-            # change: inserted_keys (current location), deleted_keys (previous
-            # location) and updated_keys (both). Null where a record has no geometry,
-            # and for tables without geometry
-            ("inserted_bbox", bboxes),
-            ("deleted_bbox", bboxes),
-            ("updated_bbox_previous", bboxes),
-            ("updated_bbox_current", bboxes),
+            # where the changed records are: the number inserted, deleted and updated
+            # in each tile (see TILE_SIZE) they touch. Null when no changed record has
+            # a geometry
+            ("changed_tiles", pyarrow.list_(TILE_TYPE)),
             ("duplicate_keys_previous", keys),  # allow_duplicates only
             ("duplicate_keys_current", keys),
             ("columns_added", strings),
@@ -1093,50 +1121,37 @@ KEY_LIST_COLUMNS = (
 )
 
 
-# change log columns holding bounding boxes, one for each key in a KEY_LIST_COLUMNS list
-BBOX_TYPE = pyarrow.struct([(n, pyarrow.float64()) for n in ("xmin", "ymin", "xmax", "ymax")])
-# How each bbox column is built. The two values are:
-# - the key list column: the bbox list has one box per key in it, in the same order,
-#   so deleted_bbox[i] is the box of the record with key deleted_keys[i]
-# - the name of the {key: box} dict in diff_files()' "bboxes" that the boxes come from
-# Updated records have two boxes, from the previous and the current file, so
-# updated_keys has two bbox columns.
-#
-# For example, record 3 deleted and record 2 moved, with diff_files() returning
-#   "bboxes": {"inserted": {},
-#              "deleted": {3: [10.0, 10.0, 12.0, 12.0]},
-#              "updated_previous": {2: [0.0, 0.0, 1.0, 1.0]},
-#              "updated_current": {2: [5.0, 5.0, 6.0, 6.0]}}
-# the change log row gets
-#   deleted_keys = [3]
-#   deleted_bbox = [{"xmin": 10.0, "ymin": 10.0, "xmax": 12.0, "ymax": 12.0}]
-#   updated_keys = [2]
-#   updated_bbox_previous = [{"xmin": 0.0, "ymin": 0.0, "xmax": 1.0, "ymax": 1.0}]
-#   updated_bbox_current = [{"xmin": 5.0, "ymin": 5.0, "xmax": 6.0, "ymax": 6.0}]
-BBOX_COLUMNS = {
-    "inserted_bbox": ("inserted_keys", "inserted"),
-    "deleted_bbox": ("deleted_keys", "deleted"),
-    "updated_bbox_previous": ("updated_keys", "updated_previous"),
-    "updated_bbox_current": ("updated_keys", "updated_current"),
-}
+# Change logs count changed records in tiles: TILE_SIZE squares in TILE_CRS, aligned
+# to the Hectares BC 100 m grid (cell edges at ...87.5 m; TILE_ORIGIN is the lower-left
+# corner of its extent), so they line up with the provincial hectare rasters (eg
+# castor, FAIB). Each tile is recorded by its bounds, so readers needn't know these
+TILE_SIZE = 10_000
+TILE_ORIGIN = (159587.5, 173787.5)
+TILE_CRS = "EPSG:3005"
+CHANGE_KINDS = ("inserted", "deleted", "updated")
+TILE_TYPE = pyarrow.struct(
+    [(n, pyarrow.float64()) for n in ("xmin", "ymin", "xmax", "ymax")]
+    + [(c, pyarrow.int64()) for c in CHANGE_KINDS]
+)
 
 
-def bbox_columns(row):
-    """The BBOX_COLUMNS of a change log row, from its key lists and the "bboxes" a
-    diff returned ({change: {key: bbox}}, or None for a table without geometry):
-    each list has a bounding box for each key, in the same order"""
-    bboxes = row.pop("bboxes", None)
-    columns = {}
-    for column, (keys_column, change) in BBOX_COLUMNS.items():
-        if bboxes is None or row.get(keys_column) is None:
-            columns[column] = None
-            continue
-        found = bboxes[change]
-        columns[column] = [
-            dict(zip(("xmin", "ymin", "xmax", "ymax"), found[k])) if found.get(k) else None
-            for k in row[keys_column]
-        ]
-    return columns
+def tile_column(tiles):
+    """changed_tiles of a change log row, from the "tiles" a diff returned
+    ({(column, row): {change: count}}, or None for a table without geometry): a tile's
+    bounds and counts, in column then row order. None when no tile has changes"""
+    if not tiles:
+        return None
+    x0, y0 = TILE_ORIGIN
+    return [
+        {
+            "xmin": x0 + c * TILE_SIZE,
+            "ymin": y0 + r * TILE_SIZE,
+            "xmax": x0 + (c + 1) * TILE_SIZE,
+            "ymax": y0 + (r + 1) * TILE_SIZE,
+            **{k: counts.get(k, 0) for k in CHANGE_KINDS},
+        }
+        for (c, r), counts in sorted(tiles.items())
+    ]
 
 
 def _keys_as_strings(log_table):
@@ -1277,9 +1292,9 @@ def _json_value(value):
 
 
 def change_summary(table, log_table):
-    """The change log without its key and bounding box columns, as a JSON-serializable
+    """The change log without its key lists and changed_tiles, as a JSON-serializable
     dict"""
-    per_record = set(KEY_LIST_COLUMNS) | set(BBOX_COLUMNS)
+    per_record = {*KEY_LIST_COLUMNS, "changed_tiles"}
     columns = [c for c in log_table.column_names if c not in per_record]
     changes = []
     for row in log_table.select(columns).to_pylist():
@@ -1619,8 +1634,8 @@ def log_change(dest, table, tmpdir, change_log, row, key_type, partitions=None):
     Callers upload the mirror file(s) after this. partitions: see write_change_log.
     """
     log_local = os.path.join(tmpdir, "change_log.parquet")
-    row = dict(row)  # bbox_columns replaces the diff's "bboxes" with the bbox columns
-    row.update(bbox_columns(row))
+    row = dict(row)  # the diff's "tiles" becomes changed_tiles
+    row["changed_tiles"] = tile_column(row.pop("tiles", None))
     schema = change_log_schema(key_type)
     log_table = append_change_log(change_log, row, schema, log_local, partitions)
     dest.upload(log_local, *change_log_parts(table))
@@ -1808,8 +1823,8 @@ def _add_summaries(total, summary):
     """Add one partition's diff_files summary to the total of a partitioned table's
     summaries, returning the total. Values are combined by type: booleans are OR'd
     (checked before integers, as bool is a subclass of int), integers summed, lists
-    joined without duplicates (the caller sorts the key lists), and "bboxes" merged
-    for each change; other values keep the last partition's value"""
+    joined without duplicates (the caller sorts the key lists), and "tiles" counts
+    summed; other values keep the last partition's value"""
     for name, value in summary.items():
         if isinstance(value, bool):
             total[name] = total.get(name, False) or value
@@ -1817,10 +1832,12 @@ def _add_summaries(total, summary):
             total[name] = total.get(name, 0) + value
         elif isinstance(value, list):
             total[name] = list(dict.fromkeys([*total.get(name, []), *value]))
-        elif name == "bboxes":
+        elif name == "tiles":
             if value is not None:
-                merged = total.get(name) or {}
-                total[name] = {c: {**merged.get(c, {}), **v} for c, v in value.items()}
+                merged = total.get(name) or collections.defaultdict(collections.Counter)
+                for tile, counts in value.items():
+                    merged[tile].update(counts)
+                total[name] = merged
             else:
                 total.setdefault(name, None)
         else:
