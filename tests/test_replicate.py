@@ -63,6 +63,10 @@ class FakeDownload:
         # download time written to the footer
         self.downloaded = NOW.isoformat()
 
+    def source_state(self, table):
+        # as Download's for a WFS table
+        return None
+
     def __call__(self, table, out_path):
         df = self.data[table]
         df.to_parquet(out_path)

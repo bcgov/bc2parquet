@@ -4,7 +4,9 @@ For each table that is due (per its schedule and the last check recorded in the
 destination's manifest.json; a "manual" table only when named with --tables, after its
 initial load):
 
-1. download the whole table with bcdata.to_parquet to a temp file
+1. download the whole table to a temp file: a WFS table with bcdata.to_parquet, a
+   table from a file source (a zip) with filesource.to_parquet. A file source whose
+   ETag and options are those last recorded isn't downloaded (unchanged)
 2. compare its content_hash, and its catalogue metadata (description, comments,
    column descriptions, catalogue record), with the file at the destination
    (footer only)
@@ -25,8 +27,8 @@ AWS_SECRET_ACCESS_KEY and AWS_ENDPOINT_URL for S3 (plus AWS_ALLOW_HTTP=true for 
 plain http endpoint), or AZURE_STORAGE_ACCOUNT_NAME and AZURE_STORAGE_ACCOUNT_KEY
 for Azure.
 
-See README.md (in this folder) for the destination layout and the schema of the
-files written.
+schema/v0/layout.json (in this folder) lists the files written, with their schemas.
+See README.md for the rest.
 
 Exit codes:
     0  every due table was checked
@@ -1333,6 +1335,13 @@ class Download:
         self.sources = filesource.Sources(workdir)
         self.source_info = {}  # {source: source_info}, from one request per run
         self.definitions = {}  # {catalogue: table definition}, one lookup per run
+        self._wfs = None  # a bcdata BCWFS, made when first needed
+
+    @property
+    def wfs(self):
+        if self._wfs is None:
+            self._wfs = bcdata.wfs.BCWFS()
+        return self._wfs
 
     def __call__(self, table, out_path, partition=None):
         """Write the table (or one partition of a partitioned table: its source
@@ -1365,19 +1374,17 @@ class Download:
             table_definition=None if partition else self.table_definition(table),
         )
 
-    @staticmethod
-    def wfs_columns(table, fields):
+    def wfs_columns(self, table, fields):
         """The columns to download from the WFS: every column in its current schema but
         exclude_columns (so a column the source adds is still mirrored), or None for
         all"""
         exclude = fields.get("exclude_columns")
         if not exclude:
             return None
-        schema = bcdata.wfs.BCWFS().get_schema(table.upper())
+        schema = self.wfs.get_schema(table.upper())
         return [c.lower() for c in schema["properties"] if c.lower() not in exclude]
 
-    @staticmethod
-    def wfs_sortby(table, fields):
+    def wfs_sortby(self, table, fields):
         """For a table keyed on hash_columns, the sort for its download: the hash
         columns (not the geometry), then the table's request sort key. Records at the same place
         are written in the order they're downloaded, so this keeps their order (and the
@@ -1388,7 +1395,7 @@ class Download:
             return None
         # last, so the order is the same on every page (records may repeat the hash
         # columns' values, with allow_duplicates)
-        sort_key = bcdata.wfs.BCWFS().get_sortkey(table.upper()).upper()
+        sort_key = self.wfs.get_sortkey(table.upper()).upper()
         return ",".join(columns + ([sort_key] if sort_key not in columns else []))
 
     @staticmethod
@@ -1472,14 +1479,13 @@ def _checked(fields, entry, info):
     return (entry or {}).get("source_checked") == source_state(fields, info)
 
 
-def source_unchanged(dest, table, download):
+def source_unchanged(entry, table, download):
     """Whether a file source's ETag and the table's options are those its last check
-    recorded (the manifest's source_checked), so it needn't be downloaded"""
-    source_state = getattr(download, "source_state", None)
-    state = source_state(table) if source_state else None
+    recorded (source_checked in its manifest entry), so it needn't be downloaded"""
+    state = download.source_state(table)
     if not state or not state["source_etag"]:
         return False
-    return read_manifest(dest)["tables"].get(table, {}).get("source_checked") == state
+    return entry.get("source_checked") == state
 
 
 def run_order(config, tables):
@@ -1488,12 +1494,13 @@ def run_order(config, tables):
     return sorted(tables, key=lambda t: (config[t].get("source", ""), t))
 
 
-def replicate_table(dest, table, fields, now, download=None, table_metadata=None):
-    """Check one table and update the mirror, returning its new manifest fields"""
-    download = download or bcdata.to_parquet
+def replicate_table(dest, table, fields, now, download, table_metadata=None, before=None):
+    """Check one table and update the mirror, returning its new manifest fields.
+    download: a Download. before: the table's manifest entry (read_manifest), if any"""
+    before = before or {}
     keys = key_config(table, fields, table_metadata)
     if "partition_tables" in fields:
-        return replicate_partitioned(dest, table, fields, now, download, keys)
+        return replicate_partitioned(dest, table, fields, now, download, keys, before)
     with tempfile.TemporaryDirectory(prefix="bcdata_replicate_") as tmpdir:
         mirror = dest.read_footer(*mirror_parts(table))
         previous_meta = read_bcdata_metadata(mirror[0]) if mirror else None
@@ -1516,7 +1523,7 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             if trimmed:
                 upload_change_log(dest, table, change_log, tmpdir)
 
-        if previous_meta and not trimmed and source_unchanged(dest, table, download):
+        if previous_meta and not trimmed and source_unchanged(before, table, download):
             log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
             entry["status"] = "unchanged"
             return entry
@@ -1930,7 +1937,7 @@ def check_partition_schemas(table, paths):
         )
 
 
-def replicate_partitioned(dest, table, fields, now, download, keys):
+def replicate_partitioned(dest, table, fields, now, download, keys, before):
     """Check a partitioned table and update the mirror, returning its new manifest
     fields.
 
@@ -1953,18 +1960,18 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         result["source_url"] = fields["source"]
         # the catalogue record describes the table in the manifest only (not in the
         # partitions' footers). A failed lookup keeps the manifest's fields
-        definition = getattr(download, "table_definition", lambda t: None)(table)
+        definition = download.table_definition(table)
         if definition and definition.get("catalogue"):
             result.update(catalogue_fields(definition["catalogue"]))
         else:
-            previous = read_manifest(dest)["tables"].get(table, {}) if "catalogue" in fields else {}
+            previous = before if "catalogue" in fields else {}
             result.update({k: previous.get(k) for k in catalogue_fields(None)})
 
         log_footer = dest.read_footer(*change_log_parts(table))
         change = last_change(log_footer[0]) if log_footer else None
         unpublished = unpublished_partitions(change, mirror)
 
-        if mirror and not unpublished and source_unchanged(dest, table, download):
+        if mirror and not unpublished and source_unchanged(before, table, download):
             log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
             result["status"] = "unchanged"
             return result
@@ -2174,10 +2181,13 @@ def _run_tables(dest, config, due, manifest, now, download, table_metadata):
     for table in due:
         # merge, so an unchanged check keeps the mirror file's fields and the time
         # of the last change
-        entry = {**entries.get(table, {}), "replicated": True}
+        before = entries.get(table, {})
+        entry = {**before, "replicated": True}
         try:
             entry.update(
-                _replicate_with_retry(dest, table, config[table], now, download, table_metadata)
+                _replicate_with_retry(
+                    dest, table, config[table], now, download, table_metadata, before
+                )
             )
             entry.pop("last_failure", None)
         except Exception as e:
@@ -2194,14 +2204,14 @@ def _run_tables(dest, config, due, manifest, now, download, table_metadata):
     return failures
 
 
-def _replicate_with_retry(dest, table, fields, now, download, table_metadata):
+def _replicate_with_retry(dest, table, fields, now, download, table_metadata, before):
     """replicate_table, retried once if the download fails its consistency check"""
     try:
-        return replicate_table(dest, table, fields, now, download, table_metadata)
+        return replicate_table(dest, table, fields, now, download, table_metadata, before)
     except DownloadCheckError as e:
         # the source was probably edited during the download
         log.warning(f"{table}: {e} - retrying")
-        return replicate_table(dest, table, fields, now, download, table_metadata)
+        return replicate_table(dest, table, fields, now, download, table_metadata, before)
 
 
 def write_report(failures, path):
