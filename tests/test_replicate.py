@@ -312,7 +312,7 @@ def test_initial_unchanged_changed(dest, download):
     record = changes(dest, TABLE)[-1]
     assert record["kind"] == "changed"
     assert record["data_changed"]
-    assert record["_commit_timestamp"] == later
+    assert record["checked"] == later
     assert (record["key_column"], record["key_generated"]) == ("id", False)
     assert record["hash_columns"] is None
     assert not record["allow_duplicates"]
@@ -329,10 +329,15 @@ def test_initial_unchanged_changed(dest, download):
     assert summary["table"] == TABLE
     assert [c["kind"] for c in summary["changes"]] == ["initial", "changed"]
     last = summary["changes"][-1]
-    assert last["_commit_timestamp"] == later.isoformat()
+    assert last["checked"] == later.isoformat()
     assert (last["inserted"], last["deleted"], last["updated"]) == (1, 1, 1)
     assert not any(k.endswith("_keys") or k.startswith("duplicate_keys") for k in last)
-    assert list(last)[:2] == ["_commit_timestamp", "kind"]  # log column order
+    assert list(last)[:4] == [  # log column order
+        "checked",
+        "previous_downloaded",
+        "current_downloaded",
+        "kind",
+    ]
     # the mirror is the new download
     assert len(read_gdf(dest, TABLE, f"{TABLE}.parquet")) == 3
 
@@ -1062,7 +1067,7 @@ def test_failed_mirror_upload_logged_once(dest, download, monkeypatch):
     assert run(dest, download, now=later, tables=[TABLE]) == {}
     rows = changes(dest, TABLE)
     assert [r["kind"] for r in rows] == ["initial", "changed"]
-    assert rows[-1]["_commit_timestamp"] == later
+    assert rows[-1]["checked"] == later
     assert rows[-1]["updated_keys"] == [2]
     assert [c["kind"] for c in dest.read_json(TABLE, "changes.json")["changes"]] == [
         "initial",
@@ -1085,7 +1090,7 @@ def test_failed_initial_upload_logged_once(dest, download, monkeypatch):
     download.downloaded = later.isoformat()
     assert run(dest, download, now=later, tables=[TABLE]) == {}
     rows = changes(dest, TABLE)
-    assert [(r["kind"], r["_commit_timestamp"]) for r in rows] == [("initial", later)]
+    assert [(r["kind"], r["checked"]) for r in rows] == [("initial", later)]
 
 
 def test_failed_upload_then_reverted(dest, download, monkeypatch):

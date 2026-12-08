@@ -101,11 +101,12 @@ The change log: one row per `initial`, `metadata` or `changed` check.
 
 | Column | Type | |
 |---|---|---|
-| `_commit_timestamp` | timestamp[s, UTC] | the run's start time |
+| `checked` | timestamp[s, UTC] | when the change was found: the start of the run that checked the table |
+| `previous_downloaded`, `current_downloaded` | string | when the two files were downloaded (ISO 8601, UTC). The change happened at the source between them |
 | `kind` | string | `initial`, `changed` or `metadata` |
 | `data_changed` | bool | records or columns changed |
 | `metadata_changed` | list\<string\> | catalogue fields that changed |
-| `previous_*`, `current_*` | | `content_hash`, `schema_hash`, `feature_count` and `downloaded` of the two files |
+| `previous_*`, `current_*` | | `content_hash`, `schema_hash` and `feature_count` of the two files |
 | `inserted`, `deleted`, `updated`, `unchanged` | int64 | record counts (`changed` only) |
 | `inserted_keys`, `deleted_keys`, `updated_keys` | list\<key\> | keys of the changed records |
 | `changed_tiles` | list\<struct\> | where the changed records are: for each 10 km tile with changes, its bounds (`xmin`, `ymin`, `xmax`, `ymax`, EPSG:3005) and the number of records `inserted`, `deleted` and `updated` in it. A record is counted in every tile it touches: inserted records where they are, deleted records where they were, updated records in both. Tiles are aligned to the Hectares BC 100 m grid. Null when no changed record has a geometry |
@@ -133,24 +134,24 @@ With DuckDB, in a table's folder (a URL works in place of each file name).
 The counts of each change:
 
 ```sql
-SELECT _commit_timestamp, kind, inserted, deleted, updated
+SELECT checked, kind, inserted, deleted, updated
 FROM 'changes.parquet'
-ORDER BY _commit_timestamp;
+ORDER BY checked;
 ```
 
 Every changed key:
 
 ```sql
-SELECT _commit_timestamp, 'inserted' AS change, unnest(inserted_keys) AS id FROM 'changes.parquet'
+SELECT checked, 'inserted' AS change, unnest(inserted_keys) AS id FROM 'changes.parquet'
 UNION ALL
-SELECT _commit_timestamp, 'deleted', unnest(deleted_keys) FROM 'changes.parquet'
+SELECT checked, 'deleted', unnest(deleted_keys) FROM 'changes.parquet'
 UNION ALL
-SELECT _commit_timestamp, 'updated', unnest(updated_keys) FROM 'changes.parquet'
-ORDER BY _commit_timestamp, change, id;
+SELECT checked, 'updated', unnest(updated_keys) FROM 'changes.parquet'
+ORDER BY checked, change, id;
 ```
 
-The current version of records updated since a date (`_commit_timestamp` is UTC, so give
-the time zone):
+The current version of records updated since a date (`checked` is UTC, so give the time
+zone):
 
 ```sql
 SELECT *
@@ -158,7 +159,7 @@ FROM 'whse_fish.pscis_assessment_svw.parquet'
 WHERE stream_crossing_id IN (
     SELECT unnest(updated_keys)
     FROM 'changes.parquet'
-    WHERE _commit_timestamp >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
+    WHERE checked >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
 );
 ```
 

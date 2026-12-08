@@ -1036,7 +1036,11 @@ def change_log_schema(key_type):
     keys, strings = pyarrow.list_(key_type), pyarrow.list_(string)
     return pyarrow.schema(
         [
-            ("_commit_timestamp", pyarrow.timestamp("s", tz="UTC")),
+            # the start of the run that found the change. The change happened at
+            # the source between the two downloads
+            ("checked", pyarrow.timestamp("s", tz="UTC")),
+            ("previous_downloaded", string),
+            ("current_downloaded", string),
             ("kind", string),  # initial | changed | metadata
             ("data_changed", flag),
             # catalogue metadata fields (METADATA_FIELDS) that differ from the
@@ -1049,8 +1053,6 @@ def change_log_schema(key_type):
             ("current_schema_hash", string),
             ("previous_feature_count", count),
             ("current_feature_count", count),
-            ("previous_downloaded", string),
-            ("current_downloaded", string),
             # records, not rows. Null for an initial load (nothing to compare with)
             ("inserted", count),
             ("deleted", count),
@@ -1613,7 +1615,7 @@ def bc2parquet_commit():
 def change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed):
     """A change log row's fields describing the check, its key and the two versions"""
     row = {
-        "_commit_timestamp": now,
+        "checked": now,
         "rekeyed": rekeyed,
         "key_column": keys.column,
         "key_generated": bool(keys.hash_columns),
@@ -1656,7 +1658,7 @@ def drop_last_change(dest, table, tmpdir):
     change_log = read_change_log(dest, table, os.path.join(tmpdir, "change_log_previous.parquet"))
     last = change_log.slice(change_log.num_rows - 1).to_pylist()[0]
     log.warning(
-        f"{table}: dropping the change logged at {last['_commit_timestamp'].isoformat()}, "
+        f"{table}: dropping the change logged at {last['checked'].isoformat()}, "
         "its mirror file was never uploaded"
     )
     return change_log.slice(0, change_log.num_rows - 1)
@@ -2109,7 +2111,7 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     tables: the tables to check if due (default: all). A manual table is due when
     named here. force: check scheduled tables even if not due (not manual tables)
     """
-    # whole seconds, as the change log stores _commit_timestamp
+    # whole seconds, as the change log stores checked
     now = (now or datetime.now(tz=UTC)).replace(microsecond=0)
     selected = tables or sorted(config)
     unknown = sorted(set(selected) - set(config))
