@@ -20,7 +20,7 @@ repos:
     -   id: pretty-format-json
         args: [--autofix, --no-sort-keys]
         # laid out by hand, short arrays and objects on one line
-        exclude: ^schemas/manifest\.schema\.json$
+        exclude: ^schema/v0/manifest\.schema\.json$
 - repo: https://github.com/codespell-project/codespell
   rev: v2.4.2
   hooks:

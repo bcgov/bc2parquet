@@ -1,0 +1,50 @@
+{
+  "$id": "layout.json",
+  "title": "bc2parquet mirror layout",
+  "description": "Every file a bc2parquet mirror holds. Paths are relative to the mirror's root. {table} is a table's lowercase name (eg whse_fish.pscis_assessment_svw), {partition} the name of one of its partitions. A file's schema, if it has one, is in this folder. This is version 0: the layout and schemas can change without a new version while bc2parquet is in alpha.",
+  "files": [
+    {
+      "path": "manifest.json",
+      "description": "Index of the tables, and the replication script's state.",
+      "format": "json",
+      "schema": "manifest.schema.json"
+    },
+    {
+      "path": "{table}/{table}.parquet",
+      "description": "Latest copy of a table, with its own columns. GeoParquet 2.0, or plain Parquet for a table without a geometry. The footer's bcdata key describes the download (bcdata's format, see docs/files.md).",
+      "format": "parquet"
+    },
+    {
+      "path": "{table}/{table}/{partition}.parquet",
+      "description": "Instead of {table}/{table}.parquet, for a partitioned table: one file per partition, as the manifest lists them.",
+      "format": "parquet"
+    },
+    {
+      "path": "{table}/changes.parquet",
+      "description": "The table's change log, one row per initial load, change or metadata change.",
+      "format": "parquet",
+      "schema": "changes.schema.json#/$defs/change"
+    },
+    {
+      "path": "{table}/changes.json",
+      "description": "The change log without the key lists and changed_tiles.",
+      "format": "json",
+      "schema": "changes.schema.json"
+    },
+    {
+      "path": "schema/v0/layout.json",
+      "description": "This file.",
+      "format": "json"
+    },
+    {
+      "path": "schema/v0/manifest.schema.json",
+      "description": "JSON Schema of manifest.json.",
+      "format": "json"
+    },
+    {
+      "path": "schema/v0/changes.schema.json",
+      "description": "JSON Schema of the change log: changes.parquet (with each column's Arrow type) and changes.json.",
+      "format": "json"
+    }
+  ]
+}

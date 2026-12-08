@@ -1180,12 +1180,48 @@ def test_manifest_schema():
 def test_schemas_published(dest, download):
     download.data = {TABLE: gdf([1], ["a"])}
     run(dest, download, tables=[TABLE])
-    assert dest.read_bytes("manifest.schema.json") == replicate.MANIFEST_SCHEMA_PATH.read_bytes()
-    assert dest.read_bytes("changes.schema.json") == replicate.CHANGES_SCHEMA_PATH.read_bytes()
+    for path in (
+        replicate.LAYOUT_PATH,
+        replicate.MANIFEST_SCHEMA_PATH,
+        replicate.CHANGES_SCHEMA_PATH,
+    ):
+        assert dest.read_bytes(*replicate.SCHEMA_DIR, path.name) == path.read_bytes()
+
+
+def test_layout():
+    from conftest import LAYOUT, check_path
+
+    paths = [f["path"] for f in LAYOUT["files"]]
+    assert len(paths) == len(set(paths))
+    assert all(f["description"] and f["format"] in ("json", "parquet") for f in LAYOUT["files"])
+    # the files of this folder are listed, and the schemas named are in it
+    folder = "/".join(replicate.SCHEMA_DIR)
+    listed = {p.removeprefix(folder + "/") for p in paths if p.startswith(folder + "/")}
+    assert listed == {p.name for p in replicate.SCHEMA_PATH.iterdir()}
+    for f in LAYOUT["files"]:
+        if "schema" in f:
+            assert (replicate.SCHEMA_PATH / f["schema"].split("#")[0]).exists()
+    check_path("whse_fish.pscis_assessment_svw/whse_fish.pscis_assessment_svw.parquet")
+    check_path(
+        "whse_basemapping.fwa_stream_networks_sp/whse_basemapping.fwa_stream_networks_sp/BULK.parquet"
+    )
+    for bad in (
+        "whse_fish.a/whse_fish.b.parquet",  # the table's name twice
+        "whse_fish.a/other.parquet",
+        "changes.schema.json",  # the schemas are in schema/v0/
+    ):
+        with pytest.raises(AssertionError, match="isn't in layout.json"):
+            check_path(bad)
+
+
+def test_written_paths_are_checked(dest):
+    # the conftest fixture checks the path of every file written to a mirror
+    with pytest.raises(AssertionError, match="isn't in layout.json"):
+        dest.put(b"{}", "stray.json")
 
 
 def test_changes_schema_generated():
-    # schemas/changes.schema.json is generated from change_log_schema
+    # schema/v0/changes.schema.json is generated from change_log_schema
     assert replicate.CHANGES_SCHEMA_PATH.read_text() == replicate.changes_json_schema_text(), (
         "regenerate it: uv run python -c 'import replicate; "
         "replicate.CHANGES_SCHEMA_PATH.write_text(replicate.changes_json_schema_text())'"

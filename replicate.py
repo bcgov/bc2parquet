@@ -92,13 +92,15 @@ PARQUET_COMPRESSION = {"compression": "zstd", "compression_level": ZSTD_LEVEL}
 
 # the mirror's index of tables, also the script's state (last check of each table)
 MANIFEST = "manifest.json"
-# the manifest's JSON Schema, published beside it
-MANIFEST_SCHEMA = "manifest.schema.json"
-MANIFEST_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / MANIFEST_SCHEMA
-# JSON Schema of the change log (changes.parquet and changes.json), also at the
-# mirror's root
+# the mirror's layout (layout.json) and the schemas of its files, published at the
+# same path in the mirror. v0 while in alpha (as MANIFEST_VERSION): v1 at the first
+# release tag
+SCHEMA_DIR = ("schema", "v0")
+SCHEMA_PATH = Path(__file__).resolve().parent.joinpath(*SCHEMA_DIR)
+LAYOUT_PATH = SCHEMA_PATH / "layout.json"
+MANIFEST_SCHEMA_PATH = SCHEMA_PATH / "manifest.schema.json"
 CHANGES_SCHEMA = "changes.schema.json"
-CHANGES_SCHEMA_PATH = MANIFEST_SCHEMA_PATH.parent / CHANGES_SCHEMA
+CHANGES_SCHEMA_PATH = SCHEMA_PATH / CHANGES_SCHEMA
 MANIFEST_VERSION = 0  # alpha: 1 at the first release tag
 
 # Content-Type of uploaded files, by extension (object stores default to
@@ -2357,8 +2359,8 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     if unknown:
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
-    dest.put(MANIFEST_SCHEMA_PATH.read_bytes(), MANIFEST_SCHEMA)
-    dest.put(CHANGES_SCHEMA_PATH.read_bytes(), CHANGES_SCHEMA)
+    for path in sorted(SCHEMA_PATH.glob("*.json")):
+        dest.put(path.read_bytes(), *SCHEMA_DIR, path.name)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated

@@ -1,8 +1,9 @@
-"""Every manifest.json, changes.json and changes.parquet the tests write is checked
-against its schema: the JSON Schemas in schemas/, and for changes.parquet also its arrow
-schema (replicate.change_log_schema)"""
+"""Every file the tests write to a mirror is checked against schema/v0/: its path against
+layout.json, and manifest.json, changes.json and changes.parquet against their schemas
+(for changes.parquet, also its arrow schema, replicate.change_log_schema)"""
 
 import json
+import re
 from datetime import datetime
 
 import jsonschema
@@ -41,6 +42,33 @@ def check(name, data):
         )
 
 
+def _path_pattern(template):
+    """A regular expression matching the paths of a layout.json path template. A
+    placeholder used twice has the same value in both places"""
+    pattern, seen = "", set()
+    for part in re.split(r"(\{\w+\})", template):
+        name = part[1:-1] if re.fullmatch(r"\{\w+\}", part) else None
+        if name is None:
+            pattern += re.escape(part)
+        elif name in seen:
+            pattern += f"(?P={name})"
+        else:
+            seen.add(name)
+            value = "[a-z0-9_.]+" if name == "table" else "[^/]+"
+            pattern += f"(?P<{name}>{value})"
+    return re.compile(pattern)
+
+
+LAYOUT = json.loads(replicate.LAYOUT_PATH.read_text())
+PATH_PATTERNS = [_path_pattern(f["path"]) for f in LAYOUT["files"]]
+
+
+def check_path(key):
+    """Raise AssertionError if a mirror path isn't in layout.json"""
+    if not any(p.fullmatch(key) for p in PATH_PATTERNS):
+        raise AssertionError(f"{key} isn't in layout.json")
+
+
 def check_manifest(manifest):
     check("manifest.json", manifest)
 
@@ -64,6 +92,13 @@ def check_change_log(path):
 
 @pytest.fixture(autouse=True)
 def files_checked(monkeypatch):
+    original_put = replicate.Destination.put
+
+    def put(self, data, *parts):
+        check_path(self.key(*parts))
+        return original_put(self, data, *parts)
+
+    monkeypatch.setattr(replicate.Destination, "put", put)
     original = replicate.Destination.write_json
 
     def write_json(self, data, *parts, **kwargs):

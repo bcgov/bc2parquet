@@ -1,7 +1,8 @@
 # Files
 
-The files bc2parquet writes for each table, and how to read them. See the
-[README](../README.md#files) for the layout.
+The files bc2parquet writes for each table, and how to read them.
+[`schema/v0/layout.json`](../schema/v0/layout.json) lists every file the mirror holds, with
+its schema.
 
 ## `<table>.parquet`
 
@@ -87,7 +88,7 @@ The index of the target data, and the script's state. One entry per table:
 }
 ```
 
-[`schemas/manifest.schema.json`](../schemas/manifest.schema.json) describes every field.
+[`schema/v0/manifest.schema.json`](../schema/v0/manifest.schema.json) describes every field.
 
 - `bbox` is in EPSG:3005, not longitude/latitude.
 - `replication` holds the script's state. Every other field describes the target file.
@@ -98,7 +99,7 @@ The index of the target data, and the script's state. One entry per table:
 ## `changes.parquet`
 
 The change log: one row per `initial`, `metadata` or `changed` check.
-[`schemas/changes.schema.json`](../schemas/changes.schema.json) describes every column,
+[`schema/v0/changes.schema.json`](../schema/v0/changes.schema.json) describes every column,
 with its Arrow type (`x-arrow-type`). The descriptions are also in the file, as each
 column's field metadata.
 
@@ -129,7 +130,7 @@ column's field metadata.
 ## `changes.json`
 
 The change log without the key lists and `changed_tiles`, as JSON, also described by
-[`schemas/changes.schema.json`](../schemas/changes.schema.json).
+[`schema/v0/changes.schema.json`](../schema/v0/changes.schema.json).
 
 ## Finding changed records
 

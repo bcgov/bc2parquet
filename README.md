@@ -212,8 +212,7 @@ Notes:
 ## Files
 
     <dest>/manifest.json                            index of the tables
-    <dest>/manifest.schema.json                     the manifest's JSON Schema
-    <dest>/changes.schema.json                      the change log's JSON Schema
+    <dest>/schema/v0/                               the layout (layout.json) and schemas
     <dest>/<table>/<table>.parquet                  latest copy of the table
     <dest>/<table>/<table>/<partition>.parquet      or, partitioned tables: the partitions
     <dest>/<table>/changes.parquet                  change log, one row per change
@@ -221,6 +220,7 @@ Notes:
 
 `<table>` is the lowercase table name, eg `whse_fish.pscis_assessment_svw`.
 
+[`schema/v0/layout.json`](schema/v0/layout.json) lists every file, with its schema.
 Each file is described in [docs/files.md](docs/files.md).
 
 ## Publishing on S3
