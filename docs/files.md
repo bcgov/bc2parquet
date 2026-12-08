@@ -45,6 +45,7 @@ WHERE decode(key) = 'bcdata';
 | `description`, `comments`, `columns`, `catalogue` | from the BC Data Catalogue record |
 | `bcdata_version`, `integer_columns_inferred` | WFS tables only |
 | `source_url`, `source_table`, `source_etag`, `source_last_modified` | file sources only: the zip and its version |
+| `bc2parquet_commit` | file sources only: the [bc2parquet](https://github.com/bcgov/bc2parquet) commit that wrote the file |
 | `columns_selected` | the columns written, if not every column (`columns` or `exclude_columns`) |
 | `column_types`, `partition` | file sources only: the options used |
 
