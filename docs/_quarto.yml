@@ -1,0 +1,24 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+    - index.qmd
+
+website:
+  title: bc2parquet
+  repo-url: https://github.com/bcgov/bc2parquet
+  repo-subdir: docs
+  navbar:
+    right:
+      - icon: github
+        href: https://github.com/bcgov/bc2parquet
+
+format:
+  html:
+    toc: true
+    code-copy: true
+
+# the examples read from the mirror: render them locally (quarto render docs) and commit
+# _freeze, so building the site runs no code
+execute:
+  freeze: auto
