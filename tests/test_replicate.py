@@ -1158,7 +1158,11 @@ def test_manifest_schema():
     from conftest import check_manifest
 
     def manifest(entry):
-        return {"manifest_version": 1, "updated": NOW.isoformat(), "tables": {TABLE: entry}}
+        return {
+            "manifest_version": replicate.MANIFEST_VERSION,
+            "updated": NOW.isoformat(),
+            "tables": {TABLE: entry},
+        }
 
     # a table whose checks have all failed
     failed = {"time": NOW.isoformat(), "error": "x"}

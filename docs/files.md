@@ -56,7 +56,7 @@ The index of the target data, and the script's state. One entry per table:
 
 ```json
 {
-  "manifest_version": 1,
+  "manifest_version": 0,
   "updated": "2026-11-30T09:17:00+00:00",
   "tables": {
     "whse_fish.pscis_assessment_svw": {

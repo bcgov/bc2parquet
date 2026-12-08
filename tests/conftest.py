@@ -30,7 +30,10 @@ def manifest_checked(monkeypatch):
     original = replicate.Destination.write_json
 
     def write_json(self, data, *parts, **kwargs):
-        if parts == (replicate.MANIFEST,) and data.get("manifest_version") == 1:
+        if (
+            parts == (replicate.MANIFEST,)
+            and data.get("manifest_version") == replicate.MANIFEST_VERSION
+        ):
             check_manifest(data)
         return original(self, data, *parts, **kwargs)
 

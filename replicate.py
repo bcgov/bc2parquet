@@ -95,7 +95,7 @@ MANIFEST = "manifest.json"
 # the manifest's JSON Schema, published beside it
 MANIFEST_SCHEMA = "manifest.schema.json"
 MANIFEST_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / MANIFEST_SCHEMA
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 0  # alpha: 1 at the first release tag
 
 # Content-Type of uploaded files, by extension (object stores default to
 # application/octet-stream, which browsers download rather than display)
