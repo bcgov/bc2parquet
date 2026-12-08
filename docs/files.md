@@ -124,7 +124,7 @@ The change log: one row per `initial`, `metadata` or `changed` check.
 
 ## `changes.json`
 
-The change log without the key and bounding box lists, as JSON.
+The change log without the key lists and `changed_tiles`, as JSON.
 
 ## Finding changed records
 
@@ -182,6 +182,7 @@ WHERE json_array(forest_file_id, map_block_id, amendment_id, ml_type_code, life_
   IN (SELECT unnest(updated_keys) FROM 'changes.parquet');
 ```
 
-- Deleted records aren't in the target file: only their keys and bounding boxes are logged.
+- Deleted records aren't in the target file: only their keys are logged, and the tiles
+  they were in counted (`changed_tiles`).
 - Hashed keys (`_bcdata_hash_key`) can't be looked up in the target file.
 - Check `rekeyed` before comparing keys across changes.
