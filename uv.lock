@@ -48,7 +48,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "bcdata", specifier = ">=0.20.0,<0.21" },
+    { name = "bcdata", specifier = ">=0.21.0,<0.22" },
     { name = "duckdb", specifier = ">=2.0" },
     { name = "fit-changedetector", specifier = ">=1.1,<2" },
     { name = "geoarrow-pyarrow" },
@@ -69,7 +69,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "bcdata"
-version = "0.20.0"
+version = "0.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -83,9 +83,9 @@ dependencies = [
     { name = "sqlalchemy" },
     { name = "stamina" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/df/00/a3299d11328fa37195a5d1120771d2c231aedd4a36475b2133c4db6aedf4/bcdata-0.20.0.tar.gz", hash = "sha256:35576de365aee9a9b2496f6ae989c97535580e71c8d869f4ff4ce447e42d8374", size = 181031, upload-time = "2026-12-08T02:07:14.394Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1c/39/83ccb1a1378af3d85c4ee7fd8520dada3f55703f755f0668a2fddf269507/bcdata-0.21.0.tar.gz", hash = "sha256:abf03f5477628424dc5ead12a4cb826febd6f697c098c7a9337d252541391d73", size = 199229, upload-time = "2026-12-08T22:14:56.708Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fd/57/291376eac984d33eb0f2053e2f740e42dfcfdbad8236f6403b3717da826e/bcdata-0.20.0-py3-none-any.whl", hash = "sha256:6e7580c6b75f172bc3596fc60ac22c17ee5c6e1bfd28aa298a33401cd13da28e", size = 48410, upload-time = "2026-12-08T02:07:12.837Z" },
+    { url = "https://files.pythonhosted.org/packages/da/8d/7937a4cd3a476e79336cfc83ed10ac8fb45641a394468ec501823065da2a/bcdata-0.21.0-py3-none-any.whl", hash = "sha256:aa793635d1ca2bdcf2aa6b372c4f0c06d698f57c3bf97b243123476b221a4464", size = 51089, upload-time = "2026-12-08T22:14:55.179Z" },
 ]
 
 [[package]]

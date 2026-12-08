@@ -43,6 +43,16 @@ def gdf(ids, names, geoms=None, values=None):
     return gpd.GeoDataFrame(data, geometry=geoms, crs="EPSG:3005")
 
 
+def catalogue(license_title):
+    """A BC Data Catalogue record, as bcdata's footer holds it"""
+    return {
+        "title": "Test table",
+        "url": "https://catalogue.data.gov.bc.ca/dataset/test",
+        "license": {"title": license_title, "url": None},
+        "publisher": "Test publisher",
+    }
+
+
 class FakeDownload:
     """Stands in for bcdata.to_parquet, writing the GeoDataFrame set for each table"""
 
@@ -59,16 +69,21 @@ class FakeDownload:
         meta = pq.read_metadata(out_path).metadata
         table_ = pq.read_table(out_path)
         content_hash = "sha256:" + hashlib.sha256(df.to_json().encode()).hexdigest()
+        # as bcdata's footer.schema.json describes it (checked in conftest)
         bcdata_meta = {
+            "source": table,
+            "source_url": "https://openmaps.gov.bc.ca/geo/pub/wfs",
             "content_hash": content_hash,
             "schema_hash": "sha256:" + "0" * 64,
             "feature_count": len(df),
             "downloaded": self.downloaded,
             "bcdata_version": "test",
+            "primary_key": TABLE_METADATA.get(table, {}).get("primary_key"),
+            "columns_selected": None,
             "description": "a test table",
             "comments": None,
             "columns": {"id": "the id", "name": "a name"},
-            "catalogue": {"title": "Test table", "license": {"title": "OGL-BC"}},
+            "catalogue": catalogue("OGL-BC"),
             **self.metadata.get(table, {}),
         }
         pq.write_table(
@@ -704,7 +719,7 @@ def test_metadata_changed(dest, download):
     # the catalogue record is edited, the records are not
     later = NOW + timedelta(days=7)
     download.metadata[TABLE] = {
-        "catalogue": {"title": "Test table", "license": {"title": "Access Only"}},
+        "catalogue": catalogue("Access Only"),
         "columns": {"id": "the id", "name": "the name"},
     }
     assert run(dest, download, now=later, tables=[TABLE]) == {}
@@ -970,7 +985,7 @@ def test_manifest(dest, download):
     assert entry["downloaded"] == footer["downloaded"]
     assert entry["feature_count"] == 3
     assert entry["title"] == "Test table"
-    assert entry["license"] == {"title": "OGL-BC"}
+    assert entry["license"] == {"title": "OGL-BC", "url": None}
     assert entry["geometry_types"] == ["Point"]
     assert entry["bbox"] == [1000001.0, 1000000.0, 1000003.0, 1000000.0]
     # the replication state, grouped and last
@@ -1199,7 +1214,8 @@ def test_layout():
     listed = {p.removeprefix(folder + "/") for p in paths if p.startswith(folder + "/")}
     assert listed == {p.name for p in replicate.SCHEMA_PATH.iterdir()}
     for f in LAYOUT["files"]:
-        if "schema" in f:
+        # this folder's schemas by name; the data files' footer is bcdata's
+        if "schema" in f and not f["schema"].startswith("https://"):
             assert (replicate.SCHEMA_PATH / f["schema"].split("#")[0]).exists()
     check_path("whse_fish.pscis_assessment_svw/whse_fish.pscis_assessment_svw.parquet")
     check_path(
@@ -1218,6 +1234,14 @@ def test_written_paths_are_checked(dest):
     # the conftest fixture checks the path of every file written to a mirror
     with pytest.raises(AssertionError, match="isn't in layout.json"):
         dest.put(b"{}", "stray.json")
+
+
+def test_footers_are_checked(dest, tmp_path):
+    # the conftest fixture checks every data file's footer against bcdata's schema
+    path = tmp_path / "t.parquet"
+    pq.write_table(pyarrow.table({"a": [1]}).replace_schema_metadata({"bcdata": "{}"}), path)
+    with pytest.raises(AssertionError, match="footer doesn't match its schema"):
+        dest.upload(path, TABLE, f"{TABLE}.parquet")
 
 
 def test_changes_schema_matches_change_log():

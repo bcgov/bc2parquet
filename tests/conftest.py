@@ -1,7 +1,9 @@
 """Every file the tests write to a mirror is checked against schema/v0/: its path against
 layout.json, and manifest.json, changes.json and changes.parquet against their schemas
-(for changes.parquet, also its arrow schema, replicate.change_log_schema)"""
+(for changes.parquet, also its arrow schema, replicate.change_log_schema). Each data
+file's footer is checked against bcdata's footer.schema.json"""
 
+import importlib.resources
 import json
 import re
 from datetime import datetime
@@ -22,6 +24,8 @@ def validator(path):
 VALIDATORS = {
     "manifest.json": validator(replicate.MANIFEST_SCHEMA_PATH),
     "changes.json": validator(replicate.CHANGES_SCHEMA_PATH),
+    # a data file's footer (the "bcdata" key), as bcdata describes it
+    "footer": validator(importlib.resources.files("bcdata") / "schemas" / "footer.schema.json"),
 }
 _changes = json.loads(replicate.CHANGES_SCHEMA_PATH.read_text())
 # a changes.parquet row, as JSON
@@ -32,8 +36,8 @@ VALIDATORS["changes.parquet"] = jsonschema.Draft202012Validator(
 
 
 def check(name, data):
-    """Raise AssertionError if data doesn't match the schema of name (manifest.json or
-    changes.json)"""
+    """Raise AssertionError if data doesn't match the schema of name (a key of
+    VALIDATORS)"""
     errors = sorted(VALIDATORS[name].iter_errors(data), key=lambda e: list(e.absolute_path))
     if errors:
         raise AssertionError(
@@ -116,6 +120,8 @@ def files_checked(monkeypatch):
     def upload(self, local_path, *parts):
         if parts[-1:] == ("changes.parquet",):
             check_change_log(local_path)
+        elif parts[-1].endswith(".parquet"):  # a data file, or a partition
+            check("footer", replicate.read_bcdata_metadata(local_path))
         return original_upload(self, local_path, *parts)
 
     monkeypatch.setattr(replicate.Destination, "upload", upload)

@@ -23,6 +23,7 @@ import pytest
 import requests
 import shapely
 import stamina
+from bcdata.parquet import ContentHasher
 from shapely.geometry import Point
 
 import filesource
@@ -251,7 +252,7 @@ def test_row_order(tmp_path):
     # the footer's content hash is the hash of the file's rows
     table = pq.read_table(out)
     f = json.loads(meta.metadata[b"bcdata"])
-    hasher = filesource.ContentHasher(f["schema_hash"], list(table.schema))
+    hasher = ContentHasher(f["schema_hash"], list(table.schema))
     hasher.update(table)
     assert hasher.hexdigest() == f["content_hash"]
 

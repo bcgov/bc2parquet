@@ -18,14 +18,14 @@ eg the Freshwater Atlas stores its ids as doubles). Casts are checked: a value t
 doesn't fit the type (eg 1.5 as an integer) fails the table. Geometries are written
 as the source stores them (no repair, measures kept).
 
-The footer's "bcdata" metadata (FOOTER_KEY) describes the file as bcdata's does:
+The footer's "bcdata" metadata (FOOTER_KEY) describes the file as bcdata's does
+(bcdata's footer.schema.json), plus fields of its own (eg source_table, source_etag):
 the source, the feature count, the download time, the primary key, and the
-schema_hash and content_hash, computed as bcdata computes them (so they depend only
-on the data). The private bcdata helpers this needs are copied here (bcdata stays a
-WFS client, with no public writer for other sources).
+schema_hash and content_hash, computed with bcdata's schema_hash and ContentHasher (so
+they depend only on the data). bcdata stays a WFS client, with no public writer for
+other sources.
 """
 
-import hashlib
 import json
 import logging
 import os
@@ -36,14 +36,13 @@ from datetime import UTC, datetime
 
 import duckdb
 import geoarrow.pyarrow as ga
-import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pyogrio
 import pyproj
 import requests
 import stamina
-from bcdata.parquet import ZSTD_LEVEL
+from bcdata.parquet import ZSTD_LEVEL, ContentHasher, schema_hash
 from bcdata.wfs import REQUEST_TIMEOUT, RETRY_POLICY, RETRYABLE_STATUS_CODES
 
 log = logging.getLogger("replicate.filesource")
@@ -350,7 +349,7 @@ def connect(temp_directory=None):
 
 
 # ---------------------------------------------------------------------------
-# hashing and metadata, as bcdata.parquet
+# metadata, as bcdata.parquet
 # ---------------------------------------------------------------------------
 
 
@@ -361,73 +360,6 @@ def _quote(name):
 def _literal(value):
     """A SQL string literal"""
     return "'" + str(value).replace("'", "''") + "'"
-
-
-def schema_hash(fields):
-    """sha256 of column names and types"""
-    canonical = [
-        [f.name, f"geometry(wkb,EPSG:{SRID})" if f.name == GEOMETRY_COLUMN else str(f.type)]
-        for f in fields
-    ]
-    return "sha256:" + hashlib.sha256(json.dumps(canonical).encode()).hexdigest()
-
-
-class ContentHasher:
-    """Hash every value of every column, independent of how rows are chunked (as
-    bcdata.parquet's, which hashes the types WFS tables have; temporal and boolean
-    columns are hashed here too, as their integer values)"""
-
-    def __init__(self, schema_hash, fields):
-        self.schema_hash = schema_hash
-        self.names = [f.name for f in fields]
-        self.streams = {}
-
-    def _update(self, name, kind, data):
-        key = (name, kind)
-        if key not in self.streams:
-            self.streams[key] = hashlib.sha256()
-        self.streams[key].update(data)
-
-    def update(self, table):
-        for name in self.names:
-            arr = table.column(name).combine_chunks()
-            if isinstance(arr.type, pa.ExtensionType):
-                arr = arr.storage
-            self._update(name, "valid", arr.is_valid().to_numpy(zero_copy_only=False).tobytes())
-            t = arr.type
-            if pa.types.is_string(t) or pa.types.is_large_string(t) or pa.types.is_string_view(t):
-                arr = arr.cast(pa.large_string()).fill_null("")
-            elif pa.types.is_binary(t) or pa.types.is_large_binary(t) or pa.types.is_binary_view(t):
-                arr = arr.cast(pa.large_binary()).fill_null(b"")
-            elif pa.types.is_date32(t) or pa.types.is_time32(t):
-                arr = arr.cast(pa.int32()).fill_null(0)
-            elif pa.types.is_timestamp(t) or pa.types.is_date64(t) or pa.types.is_time64(t):
-                arr = arr.cast(pa.int64()).fill_null(0)
-            elif pa.types.is_boolean(t):
-                arr = arr.cast(pa.int8()).fill_null(0)
-            elif pa.types.is_integer(t) or pa.types.is_floating(t):
-                arr = arr.fill_null(0)
-            else:
-                raise TypeError(f"Cannot hash column {name} of type {t}")
-            if pa.types.is_large_string(arr.type) or pa.types.is_large_binary(arr.type):
-                buffers = arr.buffers()
-                offsets = np.frombuffer(buffers[1], dtype=np.int64)[
-                    arr.offset : arr.offset + len(arr) + 1
-                ]
-                self._update(name, "lengths", np.diff(offsets).tobytes())
-                if buffers[2] is not None and len(arr):
-                    self._update(name, "data", memoryview(buffers[2])[offsets[0] : offsets[-1]])
-            else:
-                self._update(name, "values", arr.to_numpy(zero_copy_only=False).tobytes())
-
-    def hexdigest(self):
-        h = hashlib.sha256(self.schema_hash.encode())
-        for name in self.names:
-            for kind in ("valid", "values", "lengths", "data"):
-                h.update(f"{name}:{kind}:".encode())
-                if (name, kind) in self.streams:
-                    h.update(self.streams[(name, kind)].digest())
-        return "sha256:" + h.hexdigest()
 
 
 def _geo_metadata(crs_json, geometry_types, bbox):
