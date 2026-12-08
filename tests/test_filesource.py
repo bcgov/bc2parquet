@@ -153,6 +153,8 @@ def test_initial_load(tmp_path, dest):
     assert f["source"] == LAKES
     assert f["source_table"] == "FWA_LAKES_POLY"
     assert f["source_url"] == source
+    assert f["bc2parquet_commit"] == replicate.bc2parquet_commit()
+    assert len(f["bc2parquet_commit"]) == 40  # the tests run from a checkout
     assert f["feature_count"] == 3
     assert f["primary_key"] == "waterbody_poly_id"
     assert f["column_types"] == {"waterbody_poly_id": "int32"}
