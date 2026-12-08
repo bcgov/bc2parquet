@@ -102,6 +102,11 @@ class SourceCheckError(ValueError):
     """A source table fails a check (a missing or duplicated primary key)"""
 
 
+class IncompleteDownload(RuntimeError):
+    """A source's download ended early (fewer bytes than its Content-Length): a
+    dropped connection, retried"""
+
+
 # ---------------------------------------------------------------------------
 # sources: zip files, at a URL or a local path
 # ---------------------------------------------------------------------------
@@ -117,14 +122,19 @@ def _local_path(source):
 
 def _retryable(exc):
     """Whether a failed request for a source is worth retrying: a connection error,
-    a timeout or a connection dropped during a download, or a 429 or 5xx response.
-    Not other responses (eg 404: a wrong URL)"""
+    a timeout or a connection dropped during a download (or a download that ended
+    early), or a 429 or 5xx response. Not other responses (eg 404: a wrong URL)"""
     if isinstance(exc, requests.HTTPError):
         retry = exc.response is not None and exc.response.status_code in RETRYABLE_STATUS_CODES
     else:
         retry = isinstance(
             exc,
-            (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError),
+            (
+                requests.ConnectionError,
+                requests.Timeout,
+                requests.exceptions.ChunkedEncodingError,
+                IncompleteDownload,
+            ),
         )
     if retry:
         url = getattr(getattr(exc, "request", None), "url", None)
@@ -292,7 +302,7 @@ def _download(url, path):
                 f.write(chunk)
                 size += len(chunk)
     if expected is not None and size != int(expected):
-        raise SourceError(f"{url}: downloaded {size} bytes, expected {expected}")
+        raise IncompleteDownload(f"{url}: downloaded {size} bytes, expected {expected}")
 
 
 # ---------------------------------------------------------------------------

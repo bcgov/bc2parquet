@@ -1274,6 +1274,19 @@ def test_download_retried(session, tmp_path):
     assert session.calls == 2
 
 
+def test_short_download_retried(session, tmp_path):
+    # the server closes the connection early without an error: fewer bytes than its
+    # Content-Length, downloaded again
+    session.results = [
+        _Response(200, {"Content-Length": "6"}, chunks=[b"abc"]),
+        _Response(200, {"Content-Length": "6"}, chunks=[b"abc", b"def"]),
+    ]
+    path = tmp_path / "a.zip"
+    filesource._download(URL, path)
+    assert path.read_bytes() == b"abcdef"
+    assert session.calls == 2
+
+
 def test_remote_listing_retried(session, monkeypatch):
     # GDAL reports a dropped connection as a missing path: retried once the URL is
     # known to exist
