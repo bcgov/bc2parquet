@@ -7,9 +7,12 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
-    "bcdata>=0.20.0",
+    # bcdata and fit_changedetector are upper-bounded: a new release can change the
+    # published files (their footer, keys and hashes, and what counts as a change),
+    # so raising a bound means checking schema/v0
+    "bcdata>=0.20.0,<0.21",
     "duckdb>=2.0",
-    "fit_changedetector>=1.1",
+    "fit_changedetector>=1.1,<2",
     "geoarrow-pyarrow",
     "geopandas",
     "numpy",
