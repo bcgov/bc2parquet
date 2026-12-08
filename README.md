@@ -213,6 +213,7 @@ Notes:
 
     <dest>/manifest.json                            index of the tables
     <dest>/manifest.schema.json                     the manifest's JSON Schema
+    <dest>/changes.schema.json                      the change log's JSON Schema
     <dest>/<table>/<table>.parquet                  latest copy of the table
     <dest>/<table>/<table>/<partition>.parquet      or, partitioned tables: the partitions
     <dest>/<table>/changes.parquet                  change log, one row per change

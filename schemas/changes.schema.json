@@ -1,0 +1,480 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "changes.schema.json",
+  "title": "bc2parquet change log",
+  "description": "A table's change log, one row per initial load, change or metadata change, oldest first: changes.parquet, and changes.json (the same rows without the columns only in changes.parquet). x-arrow-type is a column's type in changes.parquet. Times are UTC. Counts are of records, not rows. Generated from replicate.py (changes_json_schema): don't edit.",
+  "type": "object",
+  "required": [
+    "table",
+    "changes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "table": {
+      "description": "The table's name (lowercase, eg whse_fish.pscis_assessment_svw).",
+      "type": "string",
+      "pattern": "^[a-z0-9_.]+$"
+    },
+    "changes": {
+      "description": "The change log's rows.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/change",
+        "properties": {
+          "inserted_keys": false,
+          "deleted_keys": false,
+          "updated_keys": false,
+          "duplicate_keys_previous": false,
+          "duplicate_keys_current": false,
+          "changed_tiles": false
+        }
+      }
+    }
+  },
+  "$defs": {
+    "key": {
+      "description": "A record's key: its value of key_column. Of the type of the table's current key: the primary key's type (eg int64), or string for a generated key. After a rekey between the two, every row's keys are strings.",
+      "type": [
+        "integer",
+        "string"
+      ],
+      "x-arrow-type": "the primary key's type, or string"
+    },
+    "change": {
+      "description": "A row of the change log.",
+      "type": "object",
+      "required": [
+        "checked",
+        "previous_downloaded",
+        "current_downloaded",
+        "kind",
+        "data_changed",
+        "metadata_changed",
+        "previous_content_hash",
+        "current_content_hash",
+        "previous_schema_hash",
+        "current_schema_hash",
+        "previous_feature_count",
+        "current_feature_count",
+        "inserted",
+        "deleted",
+        "updated",
+        "unchanged",
+        "duplicates",
+        "columns_added",
+        "columns_removed",
+        "columns_retyped",
+        "key_column",
+        "key_generated",
+        "hash_columns",
+        "allow_duplicates",
+        "rekeyed",
+        "ignored_columns",
+        "dropped_null_geometry_previous",
+        "dropped_null_geometry_current",
+        "partitions_added",
+        "partitions_removed",
+        "partitions_changed",
+        "bcdata_version",
+        "fit_changedetector_version",
+        "bc2parquet_commit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "checked": {
+          "description": "When the change was found: the start of the run that checked the table. The change happened at the source between previous_downloaded and current_downloaded.",
+          "type": "string",
+          "format": "date-time",
+          "x-arrow-type": "timestamp[ms, tz=UTC]"
+        },
+        "previous_downloaded": {
+          "description": "When the previous file was downloaded. Null for an initial load.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "x-arrow-type": "string"
+        },
+        "current_downloaded": {
+          "description": "When the new file was downloaded.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "x-arrow-type": "string"
+        },
+        "kind": {
+          "description": "initial: the first load. changed: records or columns changed. metadata: only catalogue metadata changed.",
+          "type": "string",
+          "enum": [
+            "initial",
+            "changed",
+            "metadata"
+          ],
+          "x-arrow-type": "string"
+        },
+        "data_changed": {
+          "description": "Records or columns changed.",
+          "type": "boolean",
+          "x-arrow-type": "bool"
+        },
+        "metadata_changed": {
+          "description": "Catalogue metadata fields of the file footer (description, comments, columns, catalogue) that differ from the previous file. Null for an initial load.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "x-arrow-type": "list<element: string>"
+        },
+        "previous_content_hash": {
+          "description": "content_hash of the previous file.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "current_content_hash": {
+          "description": "content_hash of the new file.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "previous_schema_hash": {
+          "description": "schema_hash of the previous file.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "current_schema_hash": {
+          "description": "schema_hash of the new file.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "previous_feature_count": {
+          "description": "Records in the previous file.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-arrow-type": "int64"
+        },
+        "current_feature_count": {
+          "description": "Records in the new file.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-arrow-type": "int64"
+        },
+        "inserted": {
+          "description": "Records inserted. Null unless kind is changed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-arrow-type": "int64"
+        },
+        "deleted": {
+          "description": "Records deleted. Null unless kind is changed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-arrow-type": "int64"
+        },
+        "updated": {
+          "description": "Records updated. Null unless kind is changed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-arrow-type": "int64"
+        },
+        "unchanged": {
+          "description": "Records unchanged. Null unless kind is changed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-arrow-type": "int64"
+        },
+        "duplicates": {
+          "description": "Records not compared because their generated key repeats another's (allow_duplicates only).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-arrow-type": "int64"
+        },
+        "inserted_keys": {
+          "description": "Keys of the inserted records. Only in changes.parquet.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/key"
+          },
+          "x-arrow-type": "list<element: key>"
+        },
+        "deleted_keys": {
+          "description": "Keys of the deleted records. Only in changes.parquet.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/key"
+          },
+          "x-arrow-type": "list<element: key>"
+        },
+        "updated_keys": {
+          "description": "Keys of the updated records. Only in changes.parquet.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/key"
+          },
+          "x-arrow-type": "list<element: key>"
+        },
+        "changed_tiles": {
+          "description": "Where the changed records are: for each 10 km tile with changes, its bounds (EPSG:3005) and the number of records inserted, deleted and updated in it. A record is counted in every tile it touches: inserted records where they are, deleted records where they were, updated records in both. Tiles are aligned to the Hectares BC 100 m grid. Null when no changed record has a geometry. Only in changes.parquet.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "required": [
+              "xmin",
+              "ymin",
+              "xmax",
+              "ymax",
+              "inserted",
+              "deleted",
+              "updated"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "xmin": {
+                "type": "number"
+              },
+              "ymin": {
+                "type": "number"
+              },
+              "xmax": {
+                "type": "number"
+              },
+              "ymax": {
+                "type": "number"
+              },
+              "inserted": {
+                "type": "integer"
+              },
+              "deleted": {
+                "type": "integer"
+              },
+              "updated": {
+                "type": "integer"
+              }
+            }
+          },
+          "x-arrow-type": "list<element: struct<xmin: double, ymin: double, xmax: double, ymax: double, inserted: int64, deleted: int64, updated: int64>>"
+        },
+        "duplicate_keys_previous": {
+          "description": "Keys repeated in the previous file (allow_duplicates only). Only in changes.parquet.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/key"
+          },
+          "x-arrow-type": "list<element: key>"
+        },
+        "duplicate_keys_current": {
+          "description": "Keys repeated in the new file (allow_duplicates only). Only in changes.parquet.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/key"
+          },
+          "x-arrow-type": "list<element: key>"
+        },
+        "columns_added": {
+          "description": "Columns added.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "x-arrow-type": "list<element: string>"
+        },
+        "columns_removed": {
+          "description": "Columns removed.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "x-arrow-type": "list<element: string>"
+        },
+        "columns_retyped": {
+          "description": "Columns whose type changed, as JSON: {column: [previous type, new type]}.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "x-arrow-type": "string"
+        },
+        "key_column": {
+          "description": "The column records were matched on: the primary key, or the generated key.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "key_generated": {
+          "description": "The key was generated from hash_columns.",
+          "type": "boolean",
+          "x-arrow-type": "bool"
+        },
+        "hash_columns": {
+          "description": "Columns the generated key is made from.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "x-arrow-type": "list<element: string>"
+        },
+        "allow_duplicates": {
+          "description": "Records with a repeated generated key are allowed: the first is compared and the rest counted in duplicates.",
+          "type": "boolean",
+          "x-arrow-type": "bool"
+        },
+        "rekeyed": {
+          "description": "The key (key_column or hash_columns) changed since the previous row, accepted with rekey: keys before and after don't refer to the same records.",
+          "type": "boolean",
+          "x-arrow-type": "bool"
+        },
+        "ignored_columns": {
+          "description": "Columns left out of the comparison because their type changed.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "x-arrow-type": "list<element: string>"
+        },
+        "dropped_null_geometry_previous": {
+          "description": "Records of the previous file without geometry, left out of a geometry-hashed comparison.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-arrow-type": "int64"
+        },
+        "dropped_null_geometry_current": {
+          "description": "Records of the new file without geometry, left out of a geometry-hashed comparison.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-arrow-type": "int64"
+        },
+        "partitions_added": {
+          "description": "Partitions added. Null for a table that isn't partitioned.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "x-arrow-type": "list<element: string>"
+        },
+        "partitions_removed": {
+          "description": "Partitions removed. Null for a table that isn't partitioned.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "x-arrow-type": "list<element: string>"
+        },
+        "partitions_changed": {
+          "description": "Partitions with records inserted, deleted or updated. Null for a table that isn't partitioned.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "x-arrow-type": "list<element: string>"
+        },
+        "bcdata_version": {
+          "description": "The bcdata version the run used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "fit_changedetector_version": {
+          "description": "The fit_changedetector version the run used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "bc2parquet_commit": {
+          "description": "The bc2parquet git commit the run used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        }
+      }
+    }
+  }
+}

@@ -646,7 +646,7 @@ def test_key_type_change_keeps_log(dest, download):
     assert rows[1]["updated_keys"] == ["2"]
     assert (rows[2]["inserted_keys"], rows[2]["deleted_keys"]) == (['["d"]'], ['["c"]'])
     log_schema = read_table(dest, TABLE, "changes.parquet").schema
-    assert log_schema.field("updated_keys").type == pyarrow.list_(pyarrow.string())
+    assert log_schema.field("updated_keys").type == replicate.list_of(pyarrow.string())
 
 
 def test_rekey(dest, download, caplog):
@@ -1177,10 +1177,51 @@ def test_manifest_schema():
             check_manifest(manifest(bad))
 
 
-def test_manifest_schema_published(dest, download):
+def test_schemas_published(dest, download):
     download.data = {TABLE: gdf([1], ["a"])}
     run(dest, download, tables=[TABLE])
     assert dest.read_bytes("manifest.schema.json") == replicate.MANIFEST_SCHEMA_PATH.read_bytes()
+    assert dest.read_bytes("changes.schema.json") == replicate.CHANGES_SCHEMA_PATH.read_bytes()
+
+
+def test_changes_schema_generated():
+    # schemas/changes.schema.json is generated from change_log_schema
+    assert replicate.CHANGES_SCHEMA_PATH.read_text() == replicate.changes_json_schema_text(), (
+        "regenerate it: uv run python -c 'import replicate; "
+        "replicate.CHANGES_SCHEMA_PATH.write_text(replicate.changes_json_schema_text())'"
+    )
+
+
+def test_change_log_written_is_checked(dest, download, tmp_path):
+    # the conftest fixture checks every changes.parquet the script uploads
+    from conftest import check_change_log
+
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    log_table = read_table(dest, TABLE, "changes.parquet")
+    path = tmp_path / "changes.parquet"
+    pq.write_table(log_table, path)
+    check_change_log(path)
+    for bad in (
+        log_table.replace_schema_metadata(None).cast(  # descriptions lost
+            pyarrow.schema([f.remove_metadata() for f in log_table.schema])
+        ),
+        log_table.drop_columns(["rekeyed"]),
+        log_table.set_column(0, "checked", pyarrow.array(["x"])),
+    ):
+        pq.write_table(bad, path)
+        with pytest.raises(AssertionError, match="change log's schema"):
+            check_change_log(path)
+
+
+def test_changes_written_are_checked(dest, download):
+    # the conftest fixture checks every changes.json the script writes
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    summary = dest.read_json(TABLE, "changes.json")
+    summary["changes"][0]["kind"] = "unexpected"
+    with pytest.raises(AssertionError, match="unexpected"):
+        dest.write_json(summary, TABLE, "changes.json")
 
 
 def test_manifest_written_is_checked(dest, download):

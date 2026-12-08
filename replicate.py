@@ -95,6 +95,10 @@ MANIFEST = "manifest.json"
 # the manifest's JSON Schema, published beside it
 MANIFEST_SCHEMA = "manifest.schema.json"
 MANIFEST_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / MANIFEST_SCHEMA
+# JSON Schema of the change log (changes.parquet and changes.json), also at the
+# mirror's root
+CHANGES_SCHEMA = "changes.schema.json"
+CHANGES_SCHEMA_PATH = MANIFEST_SCHEMA_PATH.parent / CHANGES_SCHEMA
 MANIFEST_VERSION = 0  # alpha: 1 at the first release tag
 
 # Content-Type of uploaded files, by extension (object stores default to
@@ -1030,67 +1034,171 @@ def diff_files(path_a, path_b, keys):
 # ---------------------------------------------------------------------------
 
 
+def list_of(arrow_type):
+    """A list type, its items named as parquet writes them (element)"""
+    return pyarrow.list_(pyarrow.field("element", arrow_type))
+
+
+def _column(name, arrow_type, description, nullable=True):
+    """A change log column, its description in the field's metadata"""
+    return pyarrow.field(name, arrow_type, nullable, metadata={"description": description})
+
+
 def change_log_schema(key_type):
-    """Schema of a table's change log, given the arrow type of its key"""
+    """Schema of a table's change log, given the arrow type of its key. The column
+    descriptions are published in changes.schema.json (see changes_json_schema).
+    After editing, regenerate it:
+
+        uv run python -c 'import replicate; replicate.CHANGES_SCHEMA_PATH.write_text(replicate.changes_json_schema_text())'
+    """
     string, count, flag = pyarrow.string(), pyarrow.int64(), pyarrow.bool_()
-    keys, strings = pyarrow.list_(key_type), pyarrow.list_(string)
+    keys, strings = list_of(key_type), list_of(string)
+    c = _column
     return pyarrow.schema(
         [
-            # the start of the run that found the change. The change happened at
-            # the source between the two downloads
-            ("checked", pyarrow.timestamp("s", tz="UTC")),
-            ("previous_downloaded", string),
-            ("current_downloaded", string),
-            ("kind", string),  # initial | changed | metadata
-            ("data_changed", flag),
-            # catalogue metadata fields (METADATA_FIELDS) that differ from the
-            # previous file. Null for an initial load
-            ("metadata_changed", strings),
-            # the previous and new files (bcdata footer metadata)
-            ("previous_content_hash", string),
-            ("current_content_hash", string),
-            ("previous_schema_hash", string),
-            ("current_schema_hash", string),
-            ("previous_feature_count", count),
-            ("current_feature_count", count),
-            # records, not rows. Null for an initial load (nothing to compare with)
-            ("inserted", count),
-            ("deleted", count),
-            ("updated", count),
-            ("unchanged", count),
-            ("duplicates", count),
-            ("inserted_keys", keys),
-            ("deleted_keys", keys),
-            ("updated_keys", keys),
-            # where the changed records are: the number inserted, deleted and updated
-            # in each tile (see TILE_SIZE) they touch. Null when no changed record has
-            # a geometry
-            ("changed_tiles", pyarrow.list_(TILE_TYPE)),
-            ("duplicate_keys_previous", keys),  # allow_duplicates only
-            ("duplicate_keys_current", keys),
-            ("columns_added", strings),
-            ("columns_removed", strings),
-            ("columns_retyped", string),  # JSON: {column: [previous type, new type]}
-            # how records were matched
-            ("key_column", string),
-            ("key_generated", flag),
-            ("hash_columns", strings),
-            ("allow_duplicates", flag),
-            # the key (key_column / hash_columns) changed since the previous row,
-            # accepted with rekey. Keys before and after don't refer to the same
-            # records
-            ("rekeyed", flag),
-            ("ignored_columns", strings),
-            ("dropped_null_geometry_previous", count),
-            ("dropped_null_geometry_current", count),
-            # partitioned tables: partitions added, removed, and changed (with
-            # records inserted, deleted or updated). Null for other tables
-            ("partitions_added", strings),
-            ("partitions_removed", strings),
-            ("partitions_changed", strings),
-            ("bcdata_version", string),
-            ("fit_changedetector_version", string),
-            ("bc2parquet_commit", string),
+            c(
+                "checked",
+                # whole seconds (see run), in ms: parquet has no seconds unit
+                pyarrow.timestamp("ms", tz="UTC"),
+                "When the change was found: the start of the run that checked the table. "
+                "The change happened at the source between previous_downloaded and "
+                "current_downloaded.",
+                nullable=False,
+            ),
+            c(
+                "previous_downloaded",
+                string,
+                "When the previous file was downloaded. Null for an initial load.",
+            ),
+            c("current_downloaded", string, "When the new file was downloaded."),
+            c(
+                "kind",
+                string,
+                "initial: the first load. changed: records or columns changed. "
+                "metadata: only catalogue metadata changed.",
+                nullable=False,
+            ),
+            c("data_changed", flag, "Records or columns changed.", nullable=False),
+            c(
+                "metadata_changed",
+                strings,
+                "Catalogue metadata fields of the file footer "
+                f"({', '.join(METADATA_FIELDS)}) that differ from the previous file. "
+                "Null for an initial load.",
+            ),
+            c("previous_content_hash", string, "content_hash of the previous file."),
+            c("current_content_hash", string, "content_hash of the new file."),
+            c("previous_schema_hash", string, "schema_hash of the previous file."),
+            c("current_schema_hash", string, "schema_hash of the new file."),
+            c("previous_feature_count", count, "Records in the previous file."),
+            c("current_feature_count", count, "Records in the new file."),
+            c("inserted", count, "Records inserted. Null unless kind is changed."),
+            c("deleted", count, "Records deleted. Null unless kind is changed."),
+            c("updated", count, "Records updated. Null unless kind is changed."),
+            c("unchanged", count, "Records unchanged. Null unless kind is changed."),
+            c(
+                "duplicates",
+                count,
+                "Records not compared because their generated key repeats another's "
+                "(allow_duplicates only).",
+            ),
+            c("inserted_keys", keys, "Keys of the inserted records."),
+            c("deleted_keys", keys, "Keys of the deleted records."),
+            c("updated_keys", keys, "Keys of the updated records."),
+            c(
+                "changed_tiles",
+                list_of(TILE_TYPE),
+                f"Where the changed records are: for each {TILE_SIZE // 1000} km tile with "
+                f"changes, its bounds ({TILE_CRS}) and the number of records inserted, "
+                "deleted and updated in it. A record is counted in every tile it touches: "
+                "inserted records where they are, deleted records where they were, updated "
+                "records in both. Tiles are aligned to the Hectares BC 100 m grid. Null "
+                "when no changed record has a geometry.",
+            ),
+            c(
+                "duplicate_keys_previous",
+                keys,
+                "Keys repeated in the previous file (allow_duplicates only).",
+            ),
+            c(
+                "duplicate_keys_current",
+                keys,
+                "Keys repeated in the new file (allow_duplicates only).",
+            ),
+            c("columns_added", strings, "Columns added."),
+            c("columns_removed", strings, "Columns removed."),
+            c(
+                "columns_retyped",
+                string,
+                "Columns whose type changed, as JSON: {column: [previous type, new type]}.",
+            ),
+            c(
+                "key_column",
+                string,
+                "The column records were matched on: the primary key, or the generated key.",
+            ),
+            c(
+                "key_generated",
+                flag,
+                "The key was generated from hash_columns.",
+                nullable=False,
+            ),
+            c("hash_columns", strings, "Columns the generated key is made from."),
+            c(
+                "allow_duplicates",
+                flag,
+                "Records with a repeated generated key are allowed: the first is compared "
+                "and the rest counted in duplicates.",
+                nullable=False,
+            ),
+            c(
+                "rekeyed",
+                flag,
+                "The key (key_column or hash_columns) changed since the previous row, "
+                "accepted with rekey: keys before and after don't refer to the same "
+                "records.",
+                nullable=False,
+            ),
+            c(
+                "ignored_columns",
+                strings,
+                "Columns left out of the comparison because their type changed.",
+            ),
+            c(
+                "dropped_null_geometry_previous",
+                count,
+                "Records of the previous file without geometry, left out of a "
+                "geometry-hashed comparison.",
+            ),
+            c(
+                "dropped_null_geometry_current",
+                count,
+                "Records of the new file without geometry, left out of a geometry-hashed "
+                "comparison.",
+            ),
+            c(
+                "partitions_added",
+                strings,
+                "Partitions added. Null for a table that isn't partitioned.",
+            ),
+            c(
+                "partitions_removed",
+                strings,
+                "Partitions removed. Null for a table that isn't partitioned.",
+            ),
+            c(
+                "partitions_changed",
+                strings,
+                "Partitions with records inserted, deleted or updated. Null for a table "
+                "that isn't partitioned.",
+            ),
+            c("bcdata_version", string, "The bcdata version the run used."),
+            c(
+                "fit_changedetector_version",
+                string,
+                "The fit_changedetector version the run used.",
+            ),
+            c("bc2parquet_commit", string, "The bc2parquet git commit the run used."),
         ]
     )
 
@@ -1157,11 +1265,13 @@ def tile_column(tiles):
 
 
 def _keys_as_strings(log_table):
-    string_keys = pyarrow.list_(pyarrow.string())
+    string_keys = list_of(pyarrow.string())
     for name in KEY_LIST_COLUMNS:
         i = log_table.schema.get_field_index(name)
         if i >= 0:
-            log_table = log_table.set_column(i, name, log_table[name].cast(string_keys))
+            # the field, not its name, keeps its description
+            field = log_table.schema.field(i).with_type(string_keys)
+            log_table = log_table.set_column(i, field, log_table[name].cast(string_keys))
     return log_table
 
 
@@ -1293,11 +1403,14 @@ def _json_value(value):
     return value
 
 
+# change log columns left out of changes.json
+PER_RECORD_COLUMNS = (*KEY_LIST_COLUMNS, "changed_tiles")
+
+
 def change_summary(table, log_table):
     """The change log without its key lists and changed_tiles, as a JSON-serializable
     dict"""
-    per_record = {*KEY_LIST_COLUMNS, "changed_tiles"}
-    columns = [c for c in log_table.column_names if c not in per_record]
+    columns = [c for c in log_table.column_names if c not in PER_RECORD_COLUMNS]
     changes = []
     for row in log_table.select(columns).to_pylist():
         row = {k: _json_value(v) for k, v in row.items()}
@@ -1305,6 +1418,132 @@ def change_summary(table, log_table):
             row["columns_retyped"] = json.loads(row["columns_retyped"])
         changes.append(row)
     return {"table": table, "changes": changes}
+
+
+# changes.schema.json is generated from change_log_schema by changes_json_schema.
+# KEY_PLACEHOLDER stands in for the key's type, which differs between tables
+KEY_PLACEHOLDER = pyarrow.null()
+# JSON Schema of columns whose JSON values say more than their arrow type
+CHANGES_JSON_COLUMNS = {
+    "previous_downloaded": {"format": "date-time"},
+    "current_downloaded": {"format": "date-time"},
+    "kind": {"enum": ["initial", "changed", "metadata"]},
+    # a JSON string in changes.parquet, an object in changes.json
+    "columns_retyped": {
+        "type": ["object", "null"],
+        "additionalProperties": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 2,
+            "maxItems": 2,
+        },
+    },
+}
+
+
+def _arrow_type_name(arrow_type):
+    if arrow_type == list_of(KEY_PLACEHOLDER):
+        return "list<element: key>"
+    return str(arrow_type)
+
+
+def _json_type(arrow_type):
+    """JSON Schema of a change log value of an arrow type"""
+    if arrow_type == KEY_PLACEHOLDER:
+        return {"$ref": "#/$defs/key"}
+    if pyarrow.types.is_timestamp(arrow_type):
+        return {"type": "string", "format": "date-time"}
+    if pyarrow.types.is_string(arrow_type):
+        return {"type": "string"}
+    if pyarrow.types.is_integer(arrow_type):
+        return {"type": "integer"}
+    if pyarrow.types.is_floating(arrow_type):
+        return {"type": "number"}
+    if pyarrow.types.is_boolean(arrow_type):
+        return {"type": "boolean"}
+    if pyarrow.types.is_list(arrow_type):
+        return {"type": "array", "items": _json_type(arrow_type.value_type)}
+    if pyarrow.types.is_struct(arrow_type):
+        names = [f.name for f in arrow_type]
+        return {
+            "type": "object",
+            "required": names,
+            "additionalProperties": False,
+            "properties": {f.name: _json_type(f.type) for f in arrow_type},
+        }
+    raise TypeError(f"no JSON Schema for {arrow_type}")
+
+
+def changes_json_schema():
+    """JSON Schema of the change log (changes.parquet and changes.json), from
+    change_log_schema"""
+    properties = {}
+    for field in change_log_schema(KEY_PLACEHOLDER):
+        description = field.metadata[b"description"].decode()
+        if field.name in PER_RECORD_COLUMNS:
+            description += " Only in changes.parquet."
+        prop = {"description": description, **_json_type(field.type)}
+        prop.update(CHANGES_JSON_COLUMNS.get(field.name, {}))
+        if field.nullable and isinstance(prop.get("type"), str):
+            prop["type"] = [prop["type"], "null"]
+        if field.nullable and "enum" in prop:
+            prop["enum"] = [*prop["enum"], None]
+        prop["x-arrow-type"] = _arrow_type_name(field.type)
+        properties[field.name] = prop
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": CHANGES_SCHEMA,
+        "title": "bc2parquet change log",
+        "description": (
+            "A table's change log, one row per initial load, change or metadata change, "
+            "oldest first: changes.parquet, and changes.json (the same rows without the "
+            "columns only in changes.parquet). x-arrow-type is a column's type in "
+            "changes.parquet. Times are UTC. Counts are of records, not rows. Generated "
+            "from replicate.py (changes_json_schema): don't edit."
+        ),
+        "type": "object",
+        "required": ["table", "changes"],
+        "additionalProperties": False,
+        "properties": {
+            "table": {
+                "description": "The table's name (lowercase, eg whse_fish.pscis_assessment_svw).",
+                "type": "string",
+                "pattern": "^[a-z0-9_.]+$",
+            },
+            "changes": {
+                "description": "The change log's rows.",
+                "type": "array",
+                "items": {
+                    "$ref": "#/$defs/change",
+                    "properties": {name: False for name in PER_RECORD_COLUMNS},
+                },
+            },
+        },
+        "$defs": {
+            "key": {
+                "description": (
+                    "A record's key: its value of key_column. Of the type of the table's "
+                    "current key: the primary key's type (eg int64), or string for a "
+                    "generated key. After a rekey between the two, every row's keys "
+                    "are strings."
+                ),
+                "type": ["integer", "string"],
+                "x-arrow-type": "the primary key's type, or string",
+            },
+            "change": {
+                "description": "A row of the change log.",
+                "type": "object",
+                "required": [n for n in properties if n not in PER_RECORD_COLUMNS],
+                "additionalProperties": False,
+                "properties": properties,
+            },
+        },
+    }
+
+
+def changes_json_schema_text():
+    """changes.schema.json's contents"""
+    return json.dumps(changes_json_schema(), indent=2) + "\n"
 
 
 class Download:
@@ -2119,6 +2358,7 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
     dest.put(MANIFEST_SCHEMA_PATH.read_bytes(), MANIFEST_SCHEMA)
+    dest.put(CHANGES_SCHEMA_PATH.read_bytes(), CHANGES_SCHEMA)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated

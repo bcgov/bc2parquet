@@ -98,10 +98,13 @@ The index of the target data, and the script's state. One entry per table:
 ## `changes.parquet`
 
 The change log: one row per `initial`, `metadata` or `changed` check.
+[`schemas/changes.schema.json`](../schemas/changes.schema.json) describes every column,
+with its Arrow type (`x-arrow-type`). The descriptions are also in the file, as each
+column's field metadata.
 
 | Column | Type | |
 |---|---|---|
-| `checked` | timestamp[s, UTC] | when the change was found: the start of the run that checked the table |
+| `checked` | timestamp[ms, UTC] | when the change was found: the start of the run that checked the table |
 | `previous_downloaded`, `current_downloaded` | string | when the two files were downloaded (ISO 8601, UTC). The change happened at the source between them |
 | `kind` | string | `initial`, `changed` or `metadata` |
 | `data_changed` | bool | records or columns changed |
@@ -125,7 +128,8 @@ The change log: one row per `initial`, `metadata` or `changed` check.
 
 ## `changes.json`
 
-The change log without the key lists and `changed_tiles`, as JSON.
+The change log without the key lists and `changed_tiles`, as JSON, also described by
+[`schemas/changes.schema.json`](../schemas/changes.schema.json).
 
 ## Finding changed records
 
