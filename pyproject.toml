@@ -7,7 +7,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
-    "bcdata>=0.19.1",
+    "bcdata>=0.20.0",
     "duckdb>=2.0",
     "fit_changedetector>=1.1",
     "geoarrow-pyarrow",
@@ -29,11 +29,6 @@ test = ["jsonschema", "pytest"]
 [tool.uv]
 # a script and its config, not an installable package
 package = false
-
-[tool.uv.sources]
-# bcdata's main branch, for to_parquet(columns=...) (bcgov/bcdata_py#324), until it's
-# released (0.20.0): then require bcdata>=0.20.0 and remove this
-bcdata = { git = "https://github.com/bcgov/bcdata_py", branch = "main" }
 
 [tool.ruff]
 line-length = 100
