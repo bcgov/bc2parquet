@@ -26,10 +26,10 @@ pytest.importorskip("fit_changedetector")
 
 TABLE = "whse_test.keyed"
 HASHED = "whse_test.hashed"
-TABLE_METADATA = {TABLE: {"primary_key": "id"}, HASHED: {"sort_key": "id"}}
+TABLE_METADATA = {TABLE: {"primary_key": "id"}, HASHED: {"request_sort_key": "id"}}
 CONFIG = {
     TABLE: {"schedule": "weekly"},
-    HASHED: {"schedule": "weekly", "hash_columns": ["name", "geometry"], "ignore_columns": ["id"]},
+    HASHED: {"schedule": "weekly", "hash_columns": ["name", "geometry"]},
 }
 NOW = datetime(2026, 11, 24, 6, 0, tzinfo=UTC)
 
@@ -154,10 +154,18 @@ def test_bundled_config_is_valid():
             '["whse_test.hashed"]\nschedule = "weekly"\nhash_columns = ["a"]\nallow_duplicates = 1',
             "true or false",
         ),
-        ('["whse_test.keyed"]\nschedule = "weekly"\nignore_columns = ["id"]', "primary key"),
+        ('["whse_test.keyed"]\nschedule = "weekly"\nexclude_columns = ["id"]', "primary key"),
         (
-            '["whse_test.hashed"]\nschedule = "weekly"\nhash_columns = ["a"]\nignore_columns = ["a"]',
-            "both hash_columns and ignore_columns",
+            '["whse_test.hashed"]\nschedule = "weekly"\nhash_columns = ["a"]\nexclude_columns = ["a"]',
+            "both hash_columns and exclude_columns",
+        ),
+        (
+            '["whse_test.keyed"]\nschedule = "weekly"\nexclude_columns = ["geometry"]',
+            "can't include the geometry",
+        ),
+        (
+            '["whse_test.keyed"]\nschedule = "weekly"\nexclude_columns = "objectid"',
+            "must be a list",
         ),
     ],
 )
@@ -171,7 +179,7 @@ def test_key_config_generated_key_column():
     # hashed
     table = "whse_test.hashed"
     values = replicate.key_config(table, {"schedule": "weekly", "hash_columns": ["a", "b"]}, {})
-    assert values == replicate.KeyConfig(replicate.VALUE_KEY, ["a", "b"], [])
+    assert values == replicate.KeyConfig(replicate.VALUE_KEY, ["a", "b"])
     with_geometry = replicate.key_config(
         table, {"schedule": "weekly", "hash_columns": ["a", "geometry"]}, {}
     )
@@ -332,9 +340,9 @@ def test_initial_unchanged_changed(dest, download):
 def test_generated_key(dest, download):
     download.data = {HASHED: gdf([1, 2, 3], ["a", "b", "c"])}
     run(dest, download, tables=[HASHED])
-    # ids regenerated, one record renamed (hash changes: deleted + new), one moved
+    # one record renamed (hash changes: deleted + new), one moved
     download.data[HASHED] = gdf(
-        [11, 12, 13],
+        [1, 12, 13],
         ["a", "x", "c"],
         geoms=[Point(1000001, 1000000), Point(1000002, 1000000), Point(5, 5)],
     )
@@ -343,7 +351,7 @@ def test_generated_key(dest, download):
     assert record["key_generated"]
     assert record["key_column"] == replicate.HASH_KEY
     assert record["hash_columns"] == ["name", "geometry"]
-    # a unchanged (only its regenerated id differs), b->x and c moved: deleted + new
+    # a unchanged, b->x and c moved: deleted + new
     assert record["unchanged"] == 1
     assert (record["inserted"], record["deleted"]) == (2, 2)
     # the mirror file has no generated key
@@ -357,8 +365,8 @@ def test_generated_key(dest, download):
     assert changes(dest, HASHED)[0]["inserted_keys"] is None
 
 
-def test_regenerated_id_not_ignored_by_default(dest, download):
-    # without ignore_columns, a regenerated id is a real attribute change
+def test_regenerated_id_is_a_change(dest, download):
+    # a regenerated id is an attribute change: leave it out with exclude_columns
     config = {HASHED: {"schedule": "weekly", "hash_columns": ["name", "geometry"]}}
     download.data = {HASHED: gdf([1, 2], ["a", "b"])}
     kwargs = {"download": download, "table_metadata": TABLE_METADATA}
@@ -368,6 +376,38 @@ def test_regenerated_id_not_ignored_by_default(dest, download):
     )
     replicate.run(dest, config, now=NOW + timedelta(days=7), **kwargs)
     assert changes(dest, HASHED)[-1]["updated"] == 2
+
+
+def test_download_wfs_options(tmp_path, monkeypatch):
+    # columns: every column in the WFS schema but exclude_columns, so a column the
+    # source adds later is still downloaded (without exclude_columns, every column:
+    # None). sortby: a hash_columns table is sorted by them (not the geometry), then
+    # its sort key (otherwise bcdata's sort: None)
+    class WFS:
+        def get_schema(self, table):
+            assert table == TABLE.upper()
+            return {"properties": {"ID": "decimal", "OBJECTID": "decimal", "NEW": "string"}}
+
+        def get_sortkey(self, table):
+            assert table == HASHED.upper()
+            return "OBJECTID"
+
+    requested = {}
+
+    def to_parquet(table, out_path, columns=None, sortby=None):
+        requested[table] = (columns, sortby)
+        return out_path
+
+    monkeypatch.setattr(replicate.bcdata.wfs, "BCWFS", WFS)
+    monkeypatch.setattr(replicate.bcdata, "to_parquet", to_parquet)
+    config = {
+        TABLE: {"schedule": "weekly", "exclude_columns": ["objectid"]},
+        HASHED: {"schedule": "weekly", "hash_columns": ["name", "geometry"]},
+    }
+    download = replicate.Download(config, str(tmp_path))
+    download(TABLE, str(tmp_path / "keyed.parquet"))
+    download(HASHED, str(tmp_path / "hashed.parquet"))
+    assert requested == {TABLE: (["id", "new"], None), HASHED: (None, "NAME,OBJECTID")}
 
 
 def test_generated_key_null_geometry(dest, download):
@@ -832,7 +872,7 @@ def test_find_config_problems_valid():
     toml = (
         f'["{TABLE}"]\nschedule = "weekly"\n'
         f'["{HASHED}"]\nschedule = "weekly"\nhash_columns = ["name", "geometry"]\n'
-        'ignore_columns = ["id"]'
+        'exclude_columns = ["id"]'
     )
     problems = replicate.find_config_problems(toml, TABLE_METADATA, VALIDATE_WFS)
     assert problems == []
@@ -841,14 +881,14 @@ def test_find_config_problems_valid():
 def test_find_config_problems():
     toml = (
         f'["{HASHED}"]\nschedule = "weekly"\nhash_columns = ["name", "missing"]\n'
-        'ignore_columns = ["gone"]\n'
+        'exclude_columns = ["gone"]\n'
         '["whse_test.removed"]\nschedule = "weekly"'
     )
     metadata = {**TABLE_METADATA, "whse_test.removed": {"primary_key": "id"}}
     problems = replicate.find_config_problems(toml, metadata, VALIDATE_WFS)
     assert problems == [
         (HASHED, "hash_columns `missing` not found in table"),
-        (HASHED, "ignore_columns `gone` not found in table"),
+        (HASHED, "exclude_columns `gone` not found in table"),
         ("whse_test.removed", "table not available via WFS"),
     ]
 

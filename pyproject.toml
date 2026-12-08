@@ -30,6 +30,11 @@ test = ["jsonschema", "pytest"]
 # a script and its config, not an installable package
 package = false
 
+[tool.uv.sources]
+# bcdata's main branch, for to_parquet(columns=...) (bcgov/bcdata_py#324), until it's
+# released (0.20.0): then require bcdata>=0.20.0 and remove this
+bcdata = { git = "https://github.com/bcgov/bcdata_py", branch = "main" }
+
 [tool.ruff]
 line-length = 100
 target-version = "py313"

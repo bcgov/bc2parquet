@@ -151,14 +151,14 @@ Check the config against the live services:
 
     uv run python replicate.py --validate [--manifest URL] [--report report.md]
 
-This checks that every WFS table exists, every `hash_columns` and `ignore_columns` column
+This checks that every WFS table exists, every `hash_columns` and `exclude_columns` column
 exists, and every `catalogue` has a record. File sources are read in place (only the zip's directory and
 table definitions are downloaded). Encrypted sources are only checked to exist.
 
 With `--manifest` (the mirror's `manifest.json`, a URL or path), a file source table is
 read only if its source changed (its ETag) or its options did since replication last
-read it, as the manifest's `source_checked` records. Tables with `hash_columns` or
-`ignore_columns` are always read, since `source_checked` doesn't record them. Reading a
+read it, as the manifest's `source_checked` records. Tables with `hash_columns` are always
+read, since `source_checked` doesn't record them. Reading a
 source in place takes many requests, and the object storage most sources are on
 refuses connections from GitHub runners after many. If the manifest can't be read,
 every source is read.
@@ -201,7 +201,8 @@ Notes:
 - A failed table is skipped and stays due. Other tables are still checked.
 - A table's key can't change once keys are logged, unless `rekey = true` is set.
 - An updated record is counted once, whether its attributes, geometry or both changed.
-- `ignore_columns` are left out of the comparison but kept in the file.
+- `exclude_columns` are left out of the mirror file, so a change to them alone (eg an id
+  renumbered when the source is reloaded) isn't a change to the table.
 - If a download is missing the catalogue metadata the target file has, unchanged records
   are recorded as unchanged, and changed records fail the table.
 - Runs must not overlap (the change log is rewritten on each change). The workflow

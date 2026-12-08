@@ -34,7 +34,7 @@ Exit codes:
        --failed-tables if given)
 
 With --validate, the script checks replication.toml against the live WFS instead
-(every table is available, every hash_columns / ignore_columns column exists). With
+(every table is available, every hash_columns / exclude_columns column exists). With
 --manifest, file sources unchanged since replication last read them aren't read:
 
     python replicate.py --validate [--manifest URL] [--report report.md]
@@ -55,7 +55,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from functools import cache
 from pathlib import Path
@@ -160,7 +160,7 @@ FIELDS = {
     "schedule",
     "day",
     "hash_columns",
-    "ignore_columns",
+    "exclude_columns",
     "allow_duplicates",
     "rekey",
     # file sources (see filesource.py)
@@ -223,7 +223,6 @@ class KeyConfig:
 
     column: str  # key column: the primary key, or VALUE_KEY / HASH_KEY when generated
     hash_columns: list | None = None  # columns hashed to generate the key
-    ignore_columns: list = field(default_factory=list)  # left out of the comparison
     allow_duplicates: bool = False  # generated keys only
 
 
@@ -294,18 +293,20 @@ def load_config(text=None, table_metadata=None):
                 f"{table}: no primary_key {where}, add hash_columns "
                 "to generate a key for change detection"
             )
-        ignore_columns = fields.get("ignore_columns")
-        if ignore_columns is not None:
-            _check_columns(table, "ignore_columns", ignore_columns)
-            if primary_key in ignore_columns:
-                raise ConfigError(f"{table}: ignore_columns can't include the primary key")
-            both = sorted(set(ignore_columns) & set(hash_columns or []))
+        exclude_columns = fields.get("exclude_columns")
+        if exclude_columns is not None:
+            _check_columns(table, "exclude_columns", exclude_columns)
+            if primary_key in exclude_columns:
+                raise ConfigError(f"{table}: exclude_columns can't include the primary key")
+            both = sorted(set(exclude_columns) & set(hash_columns or []))
             if both:
                 raise ConfigError(
-                    f"{table}: columns in both hash_columns and ignore_columns: {both}"
+                    f"{table}: columns in both hash_columns and exclude_columns: {both}"
                 )
-            if GEOMETRY_COLUMN in ignore_columns:
-                raise ConfigError(f"{table}: ignore_columns can't include the geometry")
+            if GEOMETRY_COLUMN in exclude_columns:
+                raise ConfigError(f"{table}: exclude_columns can't include the geometry")
+            if "columns" in fields:
+                raise ConfigError(f"{table}: give columns or exclude_columns, not both")
         if "allow_duplicates" in fields:
             if not isinstance(fields["allow_duplicates"], bool):
                 raise ConfigError(f"{table}: allow_duplicates must be true or false")
@@ -315,7 +316,7 @@ def load_config(text=None, table_metadata=None):
         selected = fields.get("columns")
         if selected is not None:
             needed = [primary_key] if primary_key else []
-            needed += [c for c in (hash_columns or []) + (ignore_columns or []) if c != "geometry"]
+            needed += [c for c in hash_columns or [] if c != "geometry"]
             missing = [c for c in needed if c not in selected]
             if missing:
                 raise ConfigError(f"{table}: columns must include {missing}")
@@ -415,18 +416,14 @@ def key_config(table, fields, table_metadata=None):
     """Return the KeyConfig of a configured table"""
     if table_metadata is None:
         table_metadata = bcdata.table_metadata
-    ignore_columns = list(fields.get("ignore_columns", []))
     if fields.get("hash_columns"):
         columns = list(fields["hash_columns"])
         return KeyConfig(
-            generated_key_column(columns),
-            columns,
-            ignore_columns,
-            fields.get("allow_duplicates", False),
+            generated_key_column(columns), columns, fields.get("allow_duplicates", False)
         )
     if "source" in fields:
-        return KeyConfig(fields["primary_key"], None, ignore_columns)
-    return KeyConfig(table_metadata[table]["primary_key"], None, ignore_columns)
+        return KeyConfig(fields["primary_key"])
+    return KeyConfig(table_metadata[table]["primary_key"])
 
 
 def find_config_problems(text=None, table_metadata=None, wfs=None, manifest=None):
@@ -434,7 +431,7 @@ def find_config_problems(text=None, table_metadata=None, wfs=None, manifest=None
 
     Returns a list of (table, problem description): the config is invalid (see
     load_config), a table is not available via WFS, or a hash_columns /
-    ignore_columns column is not in the table. wfs: a bcdata.wfs.BCWFS (default: a
+    exclude_columns column is not in the table. wfs: a bcdata.wfs.BCWFS (default: a
     new one). manifest: see find_source_problems.
     """
     try:
@@ -456,7 +453,7 @@ def find_config_problems(text=None, table_metadata=None, wfs=None, manifest=None
         # mirror files have lowercase column names, and a "geometry" column
         columns = {c.lower() for c in schemas[table.upper()]["properties"]}
         columns.add(GEOMETRY_COLUMN)
-        for name in ("hash_columns", "ignore_columns"):
+        for name in ("hash_columns", "exclude_columns"):
             for column in fields.get(name, []):
                 if column not in columns:
                     problems.append((table, f"{name} `{column}` not found in table"))
@@ -524,7 +521,7 @@ def find_source_problems(config, manifest=None):
             if spatial:
                 columns = {**columns, GEOMETRY_COLUMN: GEOMETRY_COLUMN}
             names = [*fields.get("columns", []), *filter(None, [fields.get("primary_key")])]
-            for name in ("hash_columns", "ignore_columns"):
+            for name in ("hash_columns", "exclude_columns"):
                 names += fields.get(name, [])
             names += list(fields.get("column_types", {}))
             for column in dict.fromkeys(names):
@@ -923,7 +920,7 @@ def diff_files(path_a, path_b, keys):
     """
     import fit_changedetector as fcd
 
-    key, hash_columns, ignore_columns = keys.column, keys.hash_columns, keys.ignore_columns
+    key, hash_columns = keys.column, keys.hash_columns
 
     df_a = read_snapshot(path_a)
     df_b = read_snapshot(path_b)
@@ -939,8 +936,8 @@ def diff_files(path_a, path_b, keys):
     elif key in incomparable:
         raise ValueError(f"primary key {key} changed type and can't be compared")
 
-    ignored = [c for c in incomparable + list(ignore_columns) if c != key]
-    ignored = [c for c in dict.fromkeys(ignored) if c in df_a.columns or c in df_b.columns]
+    # columns whose type changed can't be compared
+    ignored = [c for c in incomparable if c != key]
     diff = fcd.gdf_diff(
         df_a,
         df_b,
@@ -1309,7 +1306,12 @@ class Download:
         table's name) to out_path"""
         fields = self.config[table]
         if "source" not in fields:
-            return bcdata.to_parquet(table, out_path=out_path)
+            return bcdata.to_parquet(
+                table,
+                out_path=out_path,
+                columns=self.wfs_columns(table, fields),
+                sortby=self.wfs_sortby(table, fields),
+            )
         path, info = self.sources.open(fields["source"], fields.get("source_password"))
         provenance = self._provenance(fields, info)
         if partition is not None:
@@ -1324,10 +1326,37 @@ class Download:
             hash_columns=fields.get("hash_columns"),
             allow_duplicates=fields.get("allow_duplicates", False),
             columns=fields.get("columns"),
+            exclude_columns=fields.get("exclude_columns"),
             column_types=fields.get("column_types"),
             # a partitioned table's record is in the manifest only
             table_definition=None if partition else self.table_definition(table),
         )
+
+    @staticmethod
+    def wfs_columns(table, fields):
+        """The columns to download from the WFS: every column in its current schema but
+        exclude_columns (so a column the source adds is still mirrored), or None for
+        all"""
+        exclude = fields.get("exclude_columns")
+        if not exclude:
+            return None
+        schema = bcdata.wfs.BCWFS().get_schema(table.upper())
+        return [c.lower() for c in schema["properties"] if c.lower() not in exclude]
+
+    @staticmethod
+    def wfs_sortby(table, fields):
+        """For a table keyed on hash_columns, the sort for its download: the hash
+        columns (not the geometry), then the table's sort key. Records at the same place
+        are written in the order they're downloaded, so this keeps their order (and the
+        content hash) the same when the sort key is a regenerated id. None: bcdata's
+        sort (the sort key)"""
+        columns = [c.upper() for c in fields.get("hash_columns", []) if c != GEOMETRY_COLUMN]
+        if not columns:
+            return None
+        # last, so the order is the same on every page (records may repeat the hash
+        # columns' values, with allow_duplicates)
+        sort_key = bcdata.wfs.BCWFS().get_sortkey(table.upper()).upper()
+        return ",".join(columns + ([sort_key] if sort_key not in columns else []))
 
     @staticmethod
     def _provenance(fields, info):
@@ -1384,6 +1413,7 @@ SOURCE_OPTIONS = (
     "partition_tables",
     "primary_key",
     "columns",
+    "exclude_columns",
     "column_types",
     "catalogue",
 )
@@ -1401,8 +1431,8 @@ def source_state(fields, info):
 def _checked(fields, entry, info):
     """Whether replication last read the table from this version of its source, with
     these options (source_checked), so validation needn't read it. Not for a table
-    with hash_columns or ignore_columns, which source_checked doesn't record"""
-    if "hash_columns" in fields or "ignore_columns" in fields or not info.get("etag"):
+    with hash_columns, which source_checked doesn't record"""
+    if "hash_columns" in fields or not info.get("etag"):
         return False
     return (entry or {}).get("source_checked") == source_state(fields, info)
 

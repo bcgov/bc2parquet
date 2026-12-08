@@ -44,7 +44,8 @@ WHERE decode(key) = 'bcdata';
 | `description`, `comments`, `columns`, `catalogue` | from the BC Data Catalogue record |
 | `bcdata_version`, `integer_columns_inferred` | WFS tables only |
 | `source_url`, `source_table`, `source_etag`, `source_last_modified` | file sources only: the zip and its version |
-| `columns_selected`, `column_types`, `partition` | file sources only: the options used |
+| `columns_selected` | the columns written, if not every column (`columns` or `exclude_columns`) |
+| `column_types`, `partition` | file sources only: the options used |
 
 See [bcdata's `parquet.py`](https://github.com/bcgov/bcdata_py/blob/main/src/bcdata/parquet.py)
 for how the hashes are computed.
@@ -113,7 +114,7 @@ The change log: one row per `initial`, `metadata` or `changed` check.
 | `columns_retyped` | string | JSON: `{column: [previous type, new type]}` |
 | `key_column`, `key_generated`, `hash_columns`, `allow_duplicates` | | the key |
 | `rekeyed` | bool | the key changed: keys before and after don't refer to the same records |
-| `ignored_columns` | list\<string\> | columns left out of the comparison |
+| `ignored_columns` | list\<string\> | columns left out of the comparison: their type changed |
 | `dropped_null_geometry_previous`, `dropped_null_geometry_current` | int64 | records without geometry left out of a geometry-hashed comparison |
 | `partitions_added`, `partitions_removed`, `partitions_changed` | list\<string\> | partitioned tables only |
 | `bcdata_version`, `fit_changedetector_version` | string | |
