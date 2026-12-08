@@ -100,32 +100,11 @@ The index of the target data, and the script's state. One entry per table:
 
 The change log: one row per `initial`, `metadata` or `changed` check.
 [`schema/v0/changes.schema.json`](../schema/v0/changes.schema.json) describes every column,
-with its Arrow type (`x-arrow-type`). The descriptions are also in the file, as each
-column's field metadata.
+with its Arrow type (`x-arrow-type`). The first columns say when:
 
-| Column | Type | |
-|---|---|---|
-| `checked` | timestamp[ms, UTC] | when the change was found: the start of the run that checked the table |
-| `previous_downloaded`, `current_downloaded` | string | when the two files were downloaded (ISO 8601, UTC). The change happened at the source between them |
-| `kind` | string | `initial`, `changed` or `metadata` |
-| `data_changed` | bool | records or columns changed |
-| `metadata_changed` | list\<string\> | catalogue fields that changed |
-| `previous_*`, `current_*` | | `content_hash`, `schema_hash` and `feature_count` of the two files |
-| `inserted`, `deleted`, `updated`, `unchanged` | int64 | record counts (`changed` only) |
-| `inserted_keys`, `deleted_keys`, `updated_keys` | list\<key\> | keys of the changed records |
-| `changed_tiles` | list\<struct\> | where the changed records are: for each 10 km tile with changes, its bounds (`xmin`, `ymin`, `xmax`, `ymax`, EPSG:3005) and the number of records `inserted`, `deleted` and `updated` in it. A record is counted in every tile it touches: inserted records where they are, deleted records where they were, updated records in both. Tiles are aligned to the Hectares BC 100 m grid. Null when no changed record has a geometry |
-| `duplicates`, `duplicate_keys_previous`, `duplicate_keys_current` | | records not compared (`allow_duplicates` only) |
-| `columns_added`, `columns_removed` | list\<string\> | |
-| `columns_retyped` | string | JSON: `{column: [previous type, new type]}` |
-| `key_column`, `key_generated`, `hash_columns`, `allow_duplicates` | | the key |
-| `rekeyed` | bool | the key changed: keys before and after don't refer to the same records |
-| `ignored_columns` | list\<string\> | columns left out of the comparison: their type changed |
-| `dropped_null_geometry_previous`, `dropped_null_geometry_current` | int64 | records without geometry left out of a geometry-hashed comparison |
-| `partitions_added`, `partitions_removed`, `partitions_changed` | list\<string\> | partitioned tables only |
-| `bcdata_version`, `fit_changedetector_version` | string | |
-| `bc2parquet_commit` | string | the [bc2parquet](https://github.com/bcgov/bc2parquet) commit the run used |
-
-`key` is the primary key's type, or string for a generated key.
+- `checked`: when the change was found, the start of the run that checked the table
+- `previous_downloaded`, `current_downloaded`: when the two files were downloaded. The
+  change happened at the source between them
 
 ## `changes.json`
 

@@ -1220,12 +1220,21 @@ def test_written_paths_are_checked(dest):
         dest.put(b"{}", "stray.json")
 
 
-def test_changes_schema_generated():
-    # schema/v0/changes.schema.json is generated from change_log_schema
-    assert replicate.CHANGES_SCHEMA_PATH.read_text() == replicate.changes_json_schema_text(), (
-        "regenerate it: uv run python -c 'import replicate; "
-        "replicate.CHANGES_SCHEMA_PATH.write_text(replicate.changes_json_schema_text())'"
-    )
+def test_changes_schema_matches_change_log():
+    # schema/v0/changes.schema.json, kept by hand, describes change_log_schema: the
+    # same columns in the same order, each with its arrow type. "key" stands for the
+    # key's type
+    schema = json.loads(replicate.CHANGES_SCHEMA_PATH.read_text())
+    change = schema["$defs"]["change"]
+    log_schema = replicate.change_log_schema(pyarrow.int64())
+    assert list(change["properties"]) == log_schema.names
+    for field in log_schema:
+        arrow_type = change["properties"][field.name]["x-arrow-type"].replace("key", "int64")
+        assert arrow_type == str(field.type), field.name
+    # changes.json: every column but the per-record ones
+    per_record = list(schema["properties"]["changes"]["items"]["properties"])
+    assert per_record == list(replicate.PER_RECORD_COLUMNS)
+    assert change["required"] == [c for c in log_schema.names if c not in per_record]
 
 
 def test_change_log_written_is_checked(dest, download, tmp_path):
@@ -1239,9 +1248,6 @@ def test_change_log_written_is_checked(dest, download, tmp_path):
     pq.write_table(log_table, path)
     check_change_log(path)
     for bad in (
-        log_table.replace_schema_metadata(None).cast(  # descriptions lost
-            pyarrow.schema([f.remove_metadata() for f in log_table.schema])
-        ),
         log_table.drop_columns(["rekeyed"]),
         log_table.set_column(0, "checked", pyarrow.array(["x"])),
     ):

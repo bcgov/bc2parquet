@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "changes.schema.json",
   "title": "bc2parquet change log",
-  "description": "A table's change log, one row per initial load, change or metadata change, oldest first: changes.parquet, and changes.json (the same rows without the columns only in changes.parquet). x-arrow-type is a column's type in changes.parquet. Times are UTC. Counts are of records, not rows. Generated from replicate.py (changes_json_schema): don't edit.",
+  "description": "A table's change log, one row per initial load, change or metadata change, oldest first: changes.parquet, and changes.json (the same rows without the columns only in changes.parquet). x-arrow-type is a column's type in changes.parquet. Times are UTC. Counts are of records, not rows. The tests check its columns, their order and x-arrow-type against replicate.py's change_log_schema.",
   "type": "object",
   "required": [
     "table",

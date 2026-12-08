@@ -78,7 +78,7 @@ def check_change_log(path):
     schema (for its key type), or a row doesn't match changes.schema.json"""
     schema = pq.read_schema(path)
     expected = replicate.change_log_schema(schema.field("inserted_keys").type.value_type)
-    if not schema.remove_metadata().equals(expected, check_metadata=True):
+    if not schema.remove_metadata().equals(expected):
         raise AssertionError(
             f"changes.parquet doesn't have the change log's schema:\n{schema}\n"
             f"expected:\n{expected}"

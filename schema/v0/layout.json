@@ -1,7 +1,7 @@
 {
   "$id": "layout.json",
   "title": "bc2parquet mirror layout",
-  "description": "Every file a bc2parquet mirror holds. Paths are relative to the mirror's root. {table} is a table's lowercase name (eg whse_fish.pscis_assessment_svw), {partition} the name of one of its partitions. A file's schema, if it has one, is in this folder. This is version 0: the layout and schemas can change without a new version while bc2parquet is in alpha.",
+  "description": "Every file a bc2parquet mirror holds. Paths are relative to the mirror's root. {table} is a table's lowercase name (eg whse_fish.pscis_assessment_svw), {partition} the name of one of its partitions. A file's schema, if it has one, is in this folder. The data files' footer metadata, their generated keys and the content hashes follow bcdata; what counts as a change follows fit_changedetector. Each change log row records the bcdata and fit_changedetector versions, and the bc2parquet commit, that produced it. This is version 0: the layout and schemas can change without a new version while bc2parquet is in alpha.",
   "files": [
     {
       "path": "manifest.json",
