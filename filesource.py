@@ -491,6 +491,7 @@ def to_parquet(
     hash_columns=None,
     allow_duplicates=False,
     columns=None,
+    exclude_columns=None,
     column_types=None,
     table_definition=None,
 ):
@@ -504,8 +505,10 @@ def to_parquet(
     ties in the row order, so the order (and the content hash) is the same on every
     run whatever the source's order. With allow_duplicates, rows with the same key are
     ordered by their other columns. columns:
-    lowercase names of the columns to write (default all), in the source's order.
-    column_types: {column: arrow type alias (eg "int32")} to cast columns to.
+    lowercase names of the columns to write (default all), in the source's order. Or
+    exclude_columns: lowercase names of the columns not to write (any the source
+    doesn't have are skipped). column_types: {column: arrow type alias (eg "int32")} to
+    cast columns to.
     table_definition: a BC Data Catalogue record (bcdata.bcdc.get_table_definition),
     to describe the table and its columns in the footer as bcdata does.
     """
@@ -522,6 +525,8 @@ def to_parquet(
         selected = [c for c in available if c in columns]
     else:
         selected = list(available)
+    if exclude_columns:
+        selected = [c for c in selected if c not in exclude_columns]
     if bool(primary_key) == bool(hash_columns):
         raise SourceError(f"{gdal_path} {layer}: give primary_key or hash_columns")
     if primary_key and primary_key not in selected:
@@ -575,7 +580,8 @@ def to_parquet(
             "feature_count": n_features,
             "downloaded": datetime.now(tz=UTC).isoformat(timespec="seconds"),
             "primary_key": primary_key,
-            "columns_selected": columns,
+            # the columns written, as bcdata records them (None: every column)
+            "columns_selected": selected if columns or exclude_columns else None,
             "column_types": column_types or None,
             # as bcdata's footer, from the catalogue record if given
             **_describe(table_definition, selected),

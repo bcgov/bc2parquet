@@ -498,6 +498,25 @@ def test_columns_selected(tmp_path, dest):
     assert footer(dest, LAKES)["columns_selected"] == ["waterbody_poly_id", "area_ha"]
 
 
+def test_exclude_columns(tmp_path, dest):
+    source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])})
+    # a column the source no longer has is skipped
+    config = {LAKES: config_for(source, exclude_columns=["area_ha", "gone"])[LAKES]}
+    assert run(dest, config) == {}
+    names = pq.read_schema(io.BytesIO(mirror_file(dest, LAKES))).names
+    assert "area_ha" not in names
+    assert footer(dest, LAKES)["columns_selected"] == names[:-1]  # all but the geometry
+
+
+def test_exclude_columns_with_columns():
+    text = (
+        '["a.b"]\nschedule = "weekly"\nsource = "/x.zip"\nprimary_key = "id"\n'
+        'columns = ["id", "name"]\nexclude_columns = ["name"]'
+    )
+    with pytest.raises(replicate.ConfigError, match="not both"):
+        replicate.load_config(text, table_metadata={})
+
+
 def test_source_table_name(tmp_path, dest):
     source = write_source(tmp_path, {"TRANSPORT_LINE": lakes([1], ["a"])})
     config = {
@@ -648,7 +667,7 @@ def test_find_source_problems(tmp_path):
             "source": source,
             "primary_key": "waterbody_poly_id",
             "hash_columns": None,
-            "ignore_columns": ["nope"],
+            "exclude_columns": ["nope"],
         },
         "x.missing": {"schedule": "monthly", "source": source, "primary_key": "id"},
         "y.gone": {
@@ -963,13 +982,13 @@ def test_find_source_problems_unchanged(tmp_path, dest, monkeypatch):
     assert problems == [(LAKES, f"column `nope` not found in {source}")]
     assert [n.upper() for n in read] == ["FWA_LAKES_POLY"]
     config[LAKES].pop("columns")
-    # ignore_columns, which source_checked doesn't record: always read
+    # changed exclude_columns: that table is read
     read.clear()
-    config[CODES]["ignore_columns"] = ["nope"]
+    config[CODES]["exclude_columns"] = ["nope"]
     problems = replicate.find_source_problems(config, manifest)
     assert problems == [(CODES, f"column `nope` not found in {source}")]
     assert [n.upper() for n in read] == ["FWA_EDGE_TYPE_CODES"]
-    config[CODES].pop("ignore_columns")
+    config[CODES].pop("exclude_columns")
     # a table not replicated yet: read
     read.clear()
     del manifest["tables"][LAKES]
@@ -1001,9 +1020,9 @@ def test_fetch_manifest(tmp_path, dest):
 
 def test_find_source_problems_partitioned(tmp_path):
     source = write_source(tmp_path, {"AAAA": lakes([1], ["a"])})
-    config = partitioned_config(source, ignore_columns=["nope"])
+    config = partitioned_config(source, exclude_columns=["nope"])
     config["x.none"] = {**config[STREAMS], "partition_tables": "[0-9]+"}
-    config["x.none"].pop("ignore_columns")
+    config["x.none"].pop("exclude_columns")
     problems = replicate.find_source_problems(config)
     assert problems == [
         (STREAMS, f"column `nope` not found in {source}"),

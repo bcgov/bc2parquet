@@ -139,6 +139,7 @@
                 "partition_tables": {"$ref": "#/$defs/nullableString"},
                 "primary_key": {"$ref": "#/$defs/nullableString"},
                 "columns": {"type": ["array", "null"], "items": {"type": "string"}},
+                "exclude_columns": {"type": ["array", "null"], "items": {"type": "string"}},
                 "column_types": {
                   "type": ["object", "null"],
                   "additionalProperties": {"type": "string"}
