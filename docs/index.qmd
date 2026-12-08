@@ -1,0 +1,447 @@
+---
+title: bc2parquet
+engine: knitr
+execute:
+  message: false
+  warning: false
+---
+
+```{r}
+#| include: false
+# the connection the SQL examples run on, with the spatial extension, which the spatial
+# query's SQL tab loads (knitr's sql engine expects statements that return rows)
+sql <- DBI::dbConnect(duckdb::duckdb())
+DBI::dbExecute(sql, "INSTALL spatial; LOAD spatial")
+```
+
+A mirror of British Columbia government spatial data as
+[GeoParquet](https://geoparquet.org), updated on a schedule, with a log of what changed.
+
+Each table is one file, listed in the mirror's
+[manifest](https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/manifest.json), that you can
+query over HTTPS, reading only the columns (and parts of the file) a query needs. This
+page does that with [geopandas](https://geopandas.org) in Python,
+[r2parquet](https://mountainmath.github.io/r2parquet/) (dplyr on DuckDB) in R, and
+[DuckDB](https://duckdb.org) in SQL.
+
+::: {.callout-warning}
+## Draft
+
+- The mirror's location (`https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata`) may change.
+- Replication and change logging are untested prototypes.
+- The replication schedules don't follow when the custodians update the data, so a
+  table here can be out of date.
+- Until bc2parquet is released, use the official sources: the
+  [BC Data Catalogue](https://catalogue.data.gov.bc.ca), or
+  [bcdata](https://github.com/bcgov/bcdata_py) in Python and
+  [bcdata](https://bcgov.github.io/bcdata/) in R.
+:::
+
+## Files
+
+```
+manifest.json                          the index of the tables
+manifest.schema.json                   the manifest's JSON Schema
+<table>/<table>.parquet                the table
+<table>/<table>/<partition>.parquet    or, for a partitioned table, its partitions
+<table>/changes.parquet                the table's change log
+<table>/changes.json                   the change log, without the lists of changed records
+```
+
+`<table>` is the table's name in lowercase, eg `whse_fish.pscis_assessment_svw`. The
+mirror can't be listed: start from the manifest.
+
+- **`<table>.parquet`**: the latest copy of the table, as GeoParquet 2.0. Geometries are
+  in the `geometry` column, in EPSG:3005 (BC Albers), and column names are lowercase.
+  Records are sorted so that nearby records are stored together, in groups of up to
+  50,000. A table without a geometry, like a code table, is plain Parquet. The file's
+  footer describes the download: the source, record count, primary key, and the BC Data
+  Catalogue's descriptions of the table and its columns.
+- **`manifest.json`**: one entry per table, with the path of its file, its size, record
+  count, geometry types, bounding box, primary key, title, license, and when it was last
+  checked and last changed.
+- **`changes.parquet`**: one row per change found: when, the number of records inserted,
+  deleted and updated, the keys of those records, and their bounding boxes.
+
+The [full reference](https://github.com/bcgov/bc2parquet/blob/main/docs/files.md) lists
+every field.
+
+## Getting started
+
+The examples use the hydrometric stations table
+(`whse_environmental_monitoring.envcan_hydrometric_stn_sp`), and the municipalities
+(`whse_legal_admin_boundaries.abms_municipalities_sp`).
+
+::: {.callout-note}
+The examples are run when this page is built, and their output shown (except writing
+a file, and the large tables).
+:::
+
+### Install
+
+::: {.panel-tabset group="language"}
+
+#### Python
+
+```bash
+pip install geopandas pyarrow fsspec aiohttp requests
+```
+
+#### R
+
+```r
+install.packages(c("dbplyr", "dplyr", "jsonlite", "remotes", "sf"))
+remotes::install_github("mountainMath/r2parquet")
+```
+
+#### SQL
+
+Install the [DuckDB command line client](https://duckdb.org/docs/installation/).
+
+:::
+
+The files store their geometries in Parquet's own geometry type, with their coordinate
+reference system (EPSG:3005, BC Albers). In Python, geopandas reads them with pyarrow
+(tested with geopandas 1.2 and pyarrow 26), and over HTTPS with fsspec and aiohttp. In R
+and SQL, DuckDB 2.0 or later reads them. Reading over HTTPS, and the spatial functions
+(`ST_Within` and the like), need DuckDB extensions, which DuckDB downloads the first time
+they're needed (`httpfs`), or with `INSTALL spatial`.
+
+### Find a table
+
+The mirror's `manifest.json` lists the tables, with their paths, record counts
+(`feature_count`) and file sizes (`size`, in bytes):
+
+::: {.panel-tabset group="language"}
+
+#### Python
+
+```{python}
+import pandas
+import requests
+
+MIRROR = "https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata"
+
+tables = pandas.DataFrame.from_dict(
+    requests.get(f"{MIRROR}/manifest.json").json()["tables"], orient="index"
+)
+tables.loc[tables.index.str.startswith("whse_fish."), ["feature_count", "size"]]
+```
+
+#### R
+
+```{r}
+mirror <- "https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata"
+
+tables <- jsonlite::fromJSON(sprintf("%s/manifest.json", mirror))$tables
+fish <- grep("^whse_fish\\.", names(tables), value = TRUE)
+data.frame(
+  table_name = fish,
+  feature_count = vapply(tables[fish], \(t) t$feature_count, numeric(1)),
+  size = vapply(tables[fish], \(t) t$size, numeric(1)),
+  row.names = NULL
+)
+```
+
+#### SQL
+
+```{sql}
+--| connection: sql
+SELECT
+    t.key AS table_name,
+    (t.value ->> 'feature_count')::BIGINT AS feature_count,
+    (t.value ->> 'size')::BIGINT AS size
+FROM read_json_objects('https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/manifest.json') AS m,
+    json_each(m.json -> 'tables') AS t
+WHERE t.key LIKE 'whse_fish.%'
+ORDER BY table_name
+```
+
+:::
+
+A table's file is at `<mirror>/<table>/<table>.parquet`.
+
+### Query a table
+
+::: {.panel-tabset group="language"}
+
+#### Python
+
+```{python}
+def table_url(table):
+    return f"{MIRROR}/{table}/{table}.parquet"
+
+stations = table_url("whse_environmental_monitoring.envcan_hydrometric_stn_sp")
+
+pandas.read_parquet(stations, columns=["station_operating_status"]).value_counts()
+```
+
+#### R
+
+```{r}
+library(dplyr)
+library(r2parquet)
+
+table_url <- function(table) sprintf("%s/%s/%s.parquet", mirror, table, table)
+
+stations <- parquet_tbl(table_url("whse_environmental_monitoring.envcan_hydrometric_stn_sp"))
+
+stations |>
+  count(station_operating_status, name = "stations", sort = TRUE) |>
+  collect()
+```
+
+#### SQL
+
+```{sql}
+--| connection: sql
+SELECT station_operating_status, count(*) AS stations
+FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_environmental_monitoring.envcan_hydrometric_stn_sp/whse_environmental_monitoring.envcan_hydrometric_stn_sp.parquet'
+GROUP BY ALL
+ORDER BY stations DESC
+```
+
+:::
+
+To list a table's columns: `pyarrow.parquet.read_schema(url)` in Python (with
+fsspec), `colnames(parquet_tbl(url))` in R, `DESCRIBE SELECT * FROM '<url>'` in SQL.
+
+### Get a GeoDataFrame or sf data frame
+
+Read only the columns and records you need. The geometry keeps its coordinate reference
+system (EPSG:3005).
+
+::: {.panel-tabset group="language"}
+
+#### Python
+
+```{python}
+import geopandas
+
+stations_realtime = geopandas.read_parquet(
+    stations,
+    columns=["station_number", "station_name", "geometry"],
+    filters=[("station_operating_status", "==", "ACTIVE-REALTIME")],
+)
+print(stations_realtime.crs.to_epsg(), len(stations_realtime))
+stations_realtime.head()
+```
+
+#### R
+
+```{r}
+stations_realtime <- stations |>
+  filter(station_operating_status == "ACTIVE-REALTIME") |>
+  select(station_number, station_name, geometry) |>
+  collect_parquet()
+sf::st_crs(stations_realtime)$epsg
+stations_realtime
+```
+
+#### SQL
+
+```sql
+-- write the result to a file, eg a GeoPackage (needs the spatial extension)
+INSTALL spatial;
+LOAD spatial;
+-- coordinates are x, y (easting, northing), whatever order the SRS's definition gives
+SET geometry_always_xy = true;
+COPY (
+    SELECT station_number, station_name, geometry
+    FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_environmental_monitoring.envcan_hydrometric_stn_sp/whse_environmental_monitoring.envcan_hydrometric_stn_sp.parquet'
+    WHERE station_operating_status = 'ACTIVE-REALTIME'
+) TO 'stations_realtime.gpkg' (FORMAT GDAL, DRIVER 'GPKG', SRS 'EPSG:3005');
+```
+
+:::
+
+### Spatial queries
+
+The number of stations in each municipality, with a spatial join: geopandas' `sjoin()`
+in Python, sf's `st_join()` in R (after collecting both tables), and DuckDB's spatial
+extension in SQL:
+
+::: {.panel-tabset group="language"}
+
+#### Python
+
+```{python}
+municipalities = geopandas.read_parquet(
+    table_url("whse_legal_admin_boundaries.abms_municipalities_sp"),
+    columns=["admin_area_abbreviation", "geometry"],
+).rename(columns={"admin_area_abbreviation": "municipality"})
+
+(
+    geopandas.read_parquet(stations, columns=["station_number", "geometry"])
+    .sjoin(municipalities, predicate="within")
+    .value_counts("municipality")
+    .head(5)
+)
+```
+
+#### R
+
+```{r}
+library(sf)
+
+municipalities <- parquet_tbl(table_url("whse_legal_admin_boundaries.abms_municipalities_sp")) |>
+  select(municipality = admin_area_abbreviation, geometry) |>
+  collect_parquet()
+
+stations |>
+  select(station_number, geometry) |>
+  collect_parquet() |>
+  st_join(municipalities, join = st_within, left = FALSE) |>
+  st_drop_geometry() |>
+  count(municipality, name = "stations", sort = TRUE) |>
+  head(5)
+```
+
+#### SQL
+
+```sql
+INSTALL spatial;
+LOAD spatial;
+```
+
+```{sql}
+--| connection: sql
+SELECT m.admin_area_abbreviation AS municipality, count(*) AS stations
+FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_environmental_monitoring.envcan_hydrometric_stn_sp/whse_environmental_monitoring.envcan_hydrometric_stn_sp.parquet' AS s
+JOIN 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_legal_admin_boundaries.abms_municipalities_sp/whse_legal_admin_boundaries.abms_municipalities_sp.parquet' AS m
+    ON ST_Within(s.geometry, m.geometry)
+GROUP BY ALL
+ORDER BY stations DESC
+LIMIT 5
+```
+
+:::
+
+### Large tables
+
+Some tables are large (the forest cover inventory is 3.2 GB). A query reads only the
+columns it uses, so select only those you need, and filter by area with a bounding box
+(in BC Albers metres):
+
+```python
+lines = geopandas.read_parquet(
+    table_url("transport_line"),
+    columns=["transport_line_id", "geometry"],
+    bbox=(1150000, 950000, 1250000, 1050000),
+)
+```
+
+```sql
+-- ST_MakeEnvelope needs the spatial extension
+SELECT transport_line_id, geometry
+FROM '<mirror>/transport_line/transport_line.parquet'
+WHERE geometry && ST_MakeEnvelope(1150000, 950000, 1250000, 1050000)
+```
+
+The files are sorted so that nearby records are stored together, and each part of the
+file records the bounding box of its geometries. A reader that uses those boxes reads
+only the parts of the file a bounding box touches. geopandas does: the Python example
+above reads 62,566 roads, downloading about a fifth of the file. DuckDB 2.0.1 reads
+every part of these files (fixed in
+[duckdb#29722](https://github.com/duckdb/duckdb/pull/29722), not yet released), so for
+now a bounding box query in SQL, or with `sf::st_filter()` on a `parquet_tbl()` in R,
+reads the whole of the columns it uses.
+
+### Changes
+
+Each table's change log, `changes.parquet` in its folder, has a row for each check that
+found a change: when (`_commit_timestamp`, in UTC), the number of records inserted,
+deleted and updated, and the keys of those records (`inserted_keys`, `deleted_keys`,
+`updated_keys`). Here, the mineral tenures
+(`whse_mineral_tenure.mta_acquired_tenure_svw`, keyed on `tenure_number_id`):
+
+::: {.panel-tabset group="language"}
+
+#### Python
+
+```{python}
+tenures = table_url("whse_mineral_tenure.mta_acquired_tenure_svw")
+changes = f"{MIRROR}/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet"
+
+pandas.read_parquet(changes, columns=["_commit_timestamp", "kind", "inserted", "deleted", "updated"])
+```
+
+#### R
+
+```{r}
+tenures <- table_url("whse_mineral_tenure.mta_acquired_tenure_svw")
+changes <- sprintf("%s/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet", mirror)
+
+parquet_tbl(changes) |>
+  select(`_commit_timestamp`, kind, inserted, deleted, updated) |>
+  collect()
+```
+
+#### SQL
+
+```{sql}
+--| connection: sql
+SELECT _commit_timestamp, kind, inserted, deleted, updated
+FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet'
+ORDER BY _commit_timestamp
+```
+
+:::
+
+The current version of the records inserted or updated since a date:
+
+::: {.panel-tabset group="language"}
+
+#### Python
+
+```{python}
+log = pandas.read_parquet(changes, columns=["_commit_timestamp", "inserted_keys", "updated_keys"])
+since = log[log._commit_timestamp >= pandas.Timestamp("2026-12-01", tz="UTC")]
+keys = pandas.concat([since.inserted_keys, since.updated_keys]).explode().dropna().unique().tolist()
+
+changed = geopandas.read_parquet(
+    tenures,
+    columns=["tenure_number_id", "claim_name", "owner_name", "update_timestamp", "geometry"],
+    filters=[("tenure_number_id", "in", keys)],
+)
+print(len(changed))
+changed.head()
+```
+
+#### R
+
+```{r}
+log <- parquet_tbl(changes) |>
+  filter(`_commit_timestamp` >= "2026-12-01") |>
+  select(inserted_keys, updated_keys) |>
+  collect()
+keys <- unique(unlist(c(log$inserted_keys, log$updated_keys)))
+
+changed <- parquet_tbl(tenures) |>
+  filter(tenure_number_id %in% keys) |>
+  select(tenure_number_id, claim_name, owner_name, update_timestamp, geometry) |>
+  collect_parquet()
+nrow(changed)
+changed
+```
+
+#### SQL
+
+```{sql}
+--| connection: sql
+SELECT tenure_number_id, claim_name, owner_name, update_timestamp
+FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/whse_mineral_tenure.mta_acquired_tenure_svw.parquet'
+WHERE tenure_number_id IN (
+    SELECT unnest(list_concat(inserted_keys, updated_keys))
+    FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet'
+    WHERE _commit_timestamp >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
+)
+```
+
+:::
+
+Deleted records aren't in the table any more: the log has their keys, and the bounding
+box of each (`deleted_bbox`). Before comparing keys across changes, check that the key
+didn't change (`rekeyed`). The
+[full reference](https://github.com/bcgov/bc2parquet/blob/main/docs/files.md#changesparquet)
+describes every column, with more examples.

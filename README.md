@@ -50,6 +50,27 @@ With geopandas, `gpd.read_parquet(url)` reads a URL if fsspec and aiohttp are in
 
 See [Finding changed records](docs/files.md#finding-changed-records) to query the change logs.
 
+[The docs](docs/index.qmd) show how to find, query and convert tables
+in Python, R and SQL.
+
+The docs in `docs/` are a [Quarto](https://quarto.org) website. Their examples are
+Python, R and SQL, run with knitr: R runs the Python with reticulate, in this project's
+environment. To render them you need R, with:
+
+    install.packages(c("dbplyr", "dplyr", "jsonlite", "knitr", "remotes", "reticulate", "rmarkdown", "sf"))
+    remotes::install_github("mountainMath/r2parquet")
+
+The `docs` extra installs Quarto:
+
+    uv sync --extra docs
+    uv run quarto render docs    # or quarto preview docs, to view it as you edit
+
+Rendering runs the examples against the mirror, and stores the results in
+`docs/_freeze`: commit them with the article, so building the site again runs no code
+(and changes to the text alone don't need R).
+`.github/workflows/docs.yml` builds the site on pull requests that change `docs/`, and
+publishes it to GitHub Pages on merge.
+
 ## Running
 
     uv sync  # install dependencies

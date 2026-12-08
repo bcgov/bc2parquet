@@ -25,6 +25,10 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["jsonschema", "pytest"]
+# render the docs (uv run quarto render docs, which also needs R: see README.md): Quarto,
+# and fsspec and aiohttp, for geopandas to read the mirror over HTTPS. Keep quarto-cli's
+# version in step with .github/workflows/docs.yml
+docs = ["aiohttp", "fsspec", "quarto-cli==1.11.9"]
 
 [tool.uv]
 # a script and its config, not an installable package
