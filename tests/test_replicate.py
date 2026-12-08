@@ -312,7 +312,7 @@ def test_initial_unchanged_changed(dest, download):
     record = changes(dest, TABLE)[-1]
     assert record["kind"] == "changed"
     assert record["data_changed"]
-    assert record["_commit_timestamp"] == later
+    assert record["checked"] == later
     assert (record["key_column"], record["key_generated"]) == ("id", False)
     assert record["hash_columns"] is None
     assert not record["allow_duplicates"]
@@ -329,10 +329,15 @@ def test_initial_unchanged_changed(dest, download):
     assert summary["table"] == TABLE
     assert [c["kind"] for c in summary["changes"]] == ["initial", "changed"]
     last = summary["changes"][-1]
-    assert last["_commit_timestamp"] == later.isoformat()
+    assert last["checked"] == later.isoformat()
     assert (last["inserted"], last["deleted"], last["updated"]) == (1, 1, 1)
     assert not any(k.endswith("_keys") or k.startswith("duplicate_keys") for k in last)
-    assert list(last)[:2] == ["_commit_timestamp", "kind"]  # log column order
+    assert list(last)[:4] == [  # log column order
+        "checked",
+        "previous_downloaded",
+        "current_downloaded",
+        "kind",
+    ]
     # the mirror is the new download
     assert len(read_gdf(dest, TABLE, f"{TABLE}.parquet")) == 3
 
@@ -641,7 +646,7 @@ def test_key_type_change_keeps_log(dest, download):
     assert rows[1]["updated_keys"] == ["2"]
     assert (rows[2]["inserted_keys"], rows[2]["deleted_keys"]) == (['["d"]'], ['["c"]'])
     log_schema = read_table(dest, TABLE, "changes.parquet").schema
-    assert log_schema.field("updated_keys").type == pyarrow.list_(pyarrow.string())
+    assert log_schema.field("updated_keys").type == replicate.list_of(pyarrow.string())
 
 
 def test_rekey(dest, download, caplog):
@@ -1062,7 +1067,7 @@ def test_failed_mirror_upload_logged_once(dest, download, monkeypatch):
     assert run(dest, download, now=later, tables=[TABLE]) == {}
     rows = changes(dest, TABLE)
     assert [r["kind"] for r in rows] == ["initial", "changed"]
-    assert rows[-1]["_commit_timestamp"] == later
+    assert rows[-1]["checked"] == later
     assert rows[-1]["updated_keys"] == [2]
     assert [c["kind"] for c in dest.read_json(TABLE, "changes.json")["changes"]] == [
         "initial",
@@ -1085,7 +1090,7 @@ def test_failed_initial_upload_logged_once(dest, download, monkeypatch):
     download.downloaded = later.isoformat()
     assert run(dest, download, now=later, tables=[TABLE]) == {}
     rows = changes(dest, TABLE)
-    assert [(r["kind"], r["_commit_timestamp"]) for r in rows] == [("initial", later)]
+    assert [(r["kind"], r["checked"]) for r in rows] == [("initial", later)]
 
 
 def test_failed_upload_then_reverted(dest, download, monkeypatch):
@@ -1153,7 +1158,11 @@ def test_manifest_schema():
     from conftest import check_manifest
 
     def manifest(entry):
-        return {"manifest_version": 1, "updated": NOW.isoformat(), "tables": {TABLE: entry}}
+        return {
+            "manifest_version": replicate.MANIFEST_VERSION,
+            "updated": NOW.isoformat(),
+            "tables": {TABLE: entry},
+        }
 
     # a table whose checks have all failed
     failed = {"time": NOW.isoformat(), "error": "x"}
@@ -1168,10 +1177,93 @@ def test_manifest_schema():
             check_manifest(manifest(bad))
 
 
-def test_manifest_schema_published(dest, download):
+def test_schemas_published(dest, download):
     download.data = {TABLE: gdf([1], ["a"])}
     run(dest, download, tables=[TABLE])
-    assert dest.read_bytes("manifest.schema.json") == replicate.MANIFEST_SCHEMA_PATH.read_bytes()
+    for path in (
+        replicate.LAYOUT_PATH,
+        replicate.MANIFEST_SCHEMA_PATH,
+        replicate.CHANGES_SCHEMA_PATH,
+    ):
+        assert dest.read_bytes(*replicate.SCHEMA_DIR, path.name) == path.read_bytes()
+
+
+def test_layout():
+    from conftest import LAYOUT, check_path
+
+    paths = [f["path"] for f in LAYOUT["files"]]
+    assert len(paths) == len(set(paths))
+    assert all(f["description"] and f["format"] in ("json", "parquet") for f in LAYOUT["files"])
+    # the files of this folder are listed, and the schemas named are in it
+    folder = "/".join(replicate.SCHEMA_DIR)
+    listed = {p.removeprefix(folder + "/") for p in paths if p.startswith(folder + "/")}
+    assert listed == {p.name for p in replicate.SCHEMA_PATH.iterdir()}
+    for f in LAYOUT["files"]:
+        if "schema" in f:
+            assert (replicate.SCHEMA_PATH / f["schema"].split("#")[0]).exists()
+    check_path("whse_fish.pscis_assessment_svw/whse_fish.pscis_assessment_svw.parquet")
+    check_path(
+        "whse_basemapping.fwa_stream_networks_sp/whse_basemapping.fwa_stream_networks_sp/BULK.parquet"
+    )
+    for bad in (
+        "whse_fish.a/whse_fish.b.parquet",  # the table's name twice
+        "whse_fish.a/other.parquet",
+        "changes.schema.json",  # the schemas are in schema/v0/
+    ):
+        with pytest.raises(AssertionError, match="isn't in layout.json"):
+            check_path(bad)
+
+
+def test_written_paths_are_checked(dest):
+    # the conftest fixture checks the path of every file written to a mirror
+    with pytest.raises(AssertionError, match="isn't in layout.json"):
+        dest.put(b"{}", "stray.json")
+
+
+def test_changes_schema_matches_change_log():
+    # schema/v0/changes.schema.json, kept by hand, describes change_log_schema: the
+    # same columns in the same order, each with its arrow type. "key" stands for the
+    # key's type
+    schema = json.loads(replicate.CHANGES_SCHEMA_PATH.read_text())
+    change = schema["$defs"]["change"]
+    log_schema = replicate.change_log_schema(pyarrow.int64())
+    assert list(change["properties"]) == log_schema.names
+    for field in log_schema:
+        arrow_type = change["properties"][field.name]["x-arrow-type"].replace("key", "int64")
+        assert arrow_type == str(field.type), field.name
+    # changes.json: every column but the per-record ones
+    per_record = list(schema["properties"]["changes"]["items"]["properties"])
+    assert per_record == list(replicate.PER_RECORD_COLUMNS)
+    assert change["required"] == [c for c in log_schema.names if c not in per_record]
+
+
+def test_change_log_written_is_checked(dest, download, tmp_path):
+    # the conftest fixture checks every changes.parquet the script uploads
+    from conftest import check_change_log
+
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    log_table = read_table(dest, TABLE, "changes.parquet")
+    path = tmp_path / "changes.parquet"
+    pq.write_table(log_table, path)
+    check_change_log(path)
+    for bad in (
+        log_table.drop_columns(["rekeyed"]),
+        log_table.set_column(0, "checked", pyarrow.array(["x"])),
+    ):
+        pq.write_table(bad, path)
+        with pytest.raises(AssertionError, match="change log's schema"):
+            check_change_log(path)
+
+
+def test_changes_written_are_checked(dest, download):
+    # the conftest fixture checks every changes.json the script writes
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    summary = dest.read_json(TABLE, "changes.json")
+    summary["changes"][0]["kind"] = "unexpected"
+    with pytest.raises(AssertionError, match="unexpected"):
+        dest.write_json(summary, TABLE, "changes.json")
 
 
 def test_manifest_written_is_checked(dest, download):

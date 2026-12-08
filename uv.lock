@@ -48,9 +48,9 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "bcdata", specifier = ">=0.20.0" },
+    { name = "bcdata", specifier = ">=0.20.0,<0.21" },
     { name = "duckdb", specifier = ">=2.0" },
-    { name = "fit-changedetector", specifier = ">=1.1" },
+    { name = "fit-changedetector", specifier = ">=1.1,<2" },
     { name = "geoarrow-pyarrow" },
     { name = "geopandas" },
     { name = "jsonschema", marker = "extra == 'test'" },

@@ -92,10 +92,16 @@ PARQUET_COMPRESSION = {"compression": "zstd", "compression_level": ZSTD_LEVEL}
 
 # the mirror's index of tables, also the script's state (last check of each table)
 MANIFEST = "manifest.json"
-# the manifest's JSON Schema, published beside it
-MANIFEST_SCHEMA = "manifest.schema.json"
-MANIFEST_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / MANIFEST_SCHEMA
-MANIFEST_VERSION = 1
+# the mirror's layout (layout.json) and the schemas of its files, published at the
+# same path in the mirror. v0 while in alpha (as MANIFEST_VERSION): v1 at the first
+# release tag
+SCHEMA_DIR = ("schema", "v0")
+SCHEMA_PATH = Path(__file__).resolve().parent.joinpath(*SCHEMA_DIR)
+LAYOUT_PATH = SCHEMA_PATH / "layout.json"
+MANIFEST_SCHEMA_PATH = SCHEMA_PATH / "manifest.schema.json"
+CHANGES_SCHEMA = "changes.schema.json"
+CHANGES_SCHEMA_PATH = SCHEMA_PATH / CHANGES_SCHEMA
+MANIFEST_VERSION = 0  # alpha: 1 at the first release tag
 
 # Content-Type of uploaded files, by extension (object stores default to
 # application/octet-stream, which browsers download rather than display)
@@ -1030,13 +1036,24 @@ def diff_files(path_a, path_b, keys):
 # ---------------------------------------------------------------------------
 
 
+def list_of(arrow_type):
+    """A list type, its items named as parquet writes them (element)"""
+    return pyarrow.list_(pyarrow.field("element", arrow_type))
+
+
 def change_log_schema(key_type):
-    """Schema of a table's change log, given the arrow type of its key"""
+    """Schema of a table's change log, given the arrow type of its key. Described in
+    schema/v0/changes.schema.json: update it too"""
     string, count, flag = pyarrow.string(), pyarrow.int64(), pyarrow.bool_()
-    keys, strings = pyarrow.list_(key_type), pyarrow.list_(string)
+    keys, strings = list_of(key_type), list_of(string)
     return pyarrow.schema(
         [
-            ("_commit_timestamp", pyarrow.timestamp("s", tz="UTC")),
+            # the start of the run that found the change. The change happened at
+            # the source between the two downloads
+            # whole seconds (see run), in ms: parquet has no seconds unit
+            ("checked", pyarrow.timestamp("ms", tz="UTC")),
+            ("previous_downloaded", string),
+            ("current_downloaded", string),
             ("kind", string),  # initial | changed | metadata
             ("data_changed", flag),
             # catalogue metadata fields (METADATA_FIELDS) that differ from the
@@ -1049,8 +1066,6 @@ def change_log_schema(key_type):
             ("current_schema_hash", string),
             ("previous_feature_count", count),
             ("current_feature_count", count),
-            ("previous_downloaded", string),
-            ("current_downloaded", string),
             # records, not rows. Null for an initial load (nothing to compare with)
             ("inserted", count),
             ("deleted", count),
@@ -1063,7 +1078,7 @@ def change_log_schema(key_type):
             # where the changed records are: the number inserted, deleted and updated
             # in each tile (see TILE_SIZE) they touch. Null when no changed record has
             # a geometry
-            ("changed_tiles", pyarrow.list_(TILE_TYPE)),
+            ("changed_tiles", list_of(TILE_TYPE)),
             ("duplicate_keys_previous", keys),  # allow_duplicates only
             ("duplicate_keys_current", keys),
             ("columns_added", strings),
@@ -1155,7 +1170,7 @@ def tile_column(tiles):
 
 
 def _keys_as_strings(log_table):
-    string_keys = pyarrow.list_(pyarrow.string())
+    string_keys = list_of(pyarrow.string())
     for name in KEY_LIST_COLUMNS:
         i = log_table.schema.get_field_index(name)
         if i >= 0:
@@ -1291,11 +1306,14 @@ def _json_value(value):
     return value
 
 
+# change log columns left out of changes.json
+PER_RECORD_COLUMNS = (*KEY_LIST_COLUMNS, "changed_tiles")
+
+
 def change_summary(table, log_table):
     """The change log without its key lists and changed_tiles, as a JSON-serializable
     dict"""
-    per_record = {*KEY_LIST_COLUMNS, "changed_tiles"}
-    columns = [c for c in log_table.column_names if c not in per_record]
+    columns = [c for c in log_table.column_names if c not in PER_RECORD_COLUMNS]
     changes = []
     for row in log_table.select(columns).to_pylist():
         row = {k: _json_value(v) for k, v in row.items()}
@@ -1613,7 +1631,7 @@ def bc2parquet_commit():
 def change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed):
     """A change log row's fields describing the check, its key and the two versions"""
     row = {
-        "_commit_timestamp": now,
+        "checked": now,
         "rekeyed": rekeyed,
         "key_column": keys.column,
         "key_generated": bool(keys.hash_columns),
@@ -1656,7 +1674,7 @@ def drop_last_change(dest, table, tmpdir):
     change_log = read_change_log(dest, table, os.path.join(tmpdir, "change_log_previous.parquet"))
     last = change_log.slice(change_log.num_rows - 1).to_pylist()[0]
     log.warning(
-        f"{table}: dropping the change logged at {last['_commit_timestamp'].isoformat()}, "
+        f"{table}: dropping the change logged at {last['checked'].isoformat()}, "
         "its mirror file was never uploaded"
     )
     return change_log.slice(0, change_log.num_rows - 1)
@@ -2109,14 +2127,15 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     tables: the tables to check if due (default: all). A manual table is due when
     named here. force: check scheduled tables even if not due (not manual tables)
     """
-    # whole seconds, as the change log stores _commit_timestamp
+    # whole seconds, as the change log stores checked
     now = (now or datetime.now(tz=UTC)).replace(microsecond=0)
     selected = tables or sorted(config)
     unknown = sorted(set(selected) - set(config))
     if unknown:
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
-    dest.put(MANIFEST_SCHEMA_PATH.read_bytes(), MANIFEST_SCHEMA)
+    for path in sorted(SCHEMA_PATH.glob("*.json")):
+        dest.put(path.read_bytes(), *SCHEMA_DIR, path.name)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated
