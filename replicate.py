@@ -1346,7 +1346,7 @@ class Download:
     @staticmethod
     def wfs_sortby(table, fields):
         """For a table keyed on hash_columns, the sort for its download: the hash
-        columns (not the geometry), then the table's sort key. Records at the same place
+        columns (not the geometry), then the table's request sort key. Records at the same place
         are written in the order they're downloaded, so this keeps their order (and the
         content hash) the same when the sort key is a regenerated id. None: bcdata's
         sort (the sort key)"""

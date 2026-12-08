@@ -25,9 +25,9 @@
 #                 included. List the columns that identify a record, not descriptive
 #                 ones, and never a regenerated id. Include "geometry" to key on the
 #                 geometry. Not allowed for tables that have a primary_key. WFS tables
-#                 are downloaded sorted by these columns (then the table's sort key),
-#                 so records at the same place are written in the same order on every
-#                 run.
+#                 are downloaded sorted by these columns (then the table's request
+#                 sort key, from bcdata), so records at the same place are written in
+#                 the same order on every run.
 #   exclude_columns  columns left out of the mirror file, eg an id regenerated when
 #                 the source is reloaded (otherwise every reload would change the file,
 #                 and be logged as a change). Every other column is written, including

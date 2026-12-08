@@ -506,7 +506,9 @@ def to_parquet(
     run whatever the source's order. With allow_duplicates, rows with the same key are
     ordered by their other columns. columns:
     lowercase names of the columns to write (default all), in the source's order. Or
-    exclude_columns: lowercase names of the columns not to write. column_types: {column: arrow type alias (eg "int32")} to cast columns to.
+    exclude_columns: lowercase names of the columns not to write (any the source
+    doesn't have are skipped). column_types: {column: arrow type alias (eg "int32")} to
+    cast columns to.
     table_definition: a BC Data Catalogue record (bcdata.bcdc.get_table_definition),
     to describe the table and its columns in the footer as bcdata does.
     """
@@ -524,9 +526,6 @@ def to_parquet(
     else:
         selected = list(available)
     if exclude_columns:
-        missing = [c for c in exclude_columns if c not in available]
-        if missing:
-            raise SourceError(f"{gdal_path} {layer}: no columns {missing}")
         selected = [c for c in selected if c not in exclude_columns]
     if bool(primary_key) == bool(hash_columns):
         raise SourceError(f"{gdal_path} {layer}: give primary_key or hash_columns")

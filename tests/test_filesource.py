@@ -500,7 +500,8 @@ def test_columns_selected(tmp_path, dest):
 
 def test_exclude_columns(tmp_path, dest):
     source = write_source(tmp_path, {"FWA_LAKES_POLY": lakes([1], ["a"])})
-    config = {LAKES: config_for(source, exclude_columns=["area_ha"])[LAKES]}
+    # a column the source no longer has is skipped
+    config = {LAKES: config_for(source, exclude_columns=["area_ha", "gone"])[LAKES]}
     assert run(dest, config) == {}
     names = pq.read_schema(io.BytesIO(mirror_file(dest, LAKES))).names
     assert "area_ha" not in names
