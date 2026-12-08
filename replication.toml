@@ -24,11 +24,15 @@
 #                 as a JSON array, eg ["W0010","D",9]), or a hash when "geometry" is
 #                 included. List the columns that identify a record, not descriptive
 #                 ones, and never a regenerated id. Include "geometry" to key on the
-#                 geometry. Not allowed for tables that have a primary_key.
-#   ignore_columns  columns left out of the comparison, eg an id regenerated on every
-#                 refresh (otherwise every record would be reported as modified).
-#                 Not the primary key, the geometry, or a hash_columns column. The
-#                 mirror file still has these columns.
+#                 geometry. Not allowed for tables that have a primary_key. WFS tables
+#                 are downloaded sorted by these columns (then the table's request
+#                 sort key, from bcdata), so records at the same place are written in
+#                 the same order on every run.
+#   exclude_columns  columns left out of the mirror file, eg an id regenerated when
+#                 the source is reloaded (otherwise every reload would change the file,
+#                 and be logged as a change). Every other column is written, including
+#                 columns the source adds later. Not the primary key, the geometry, or
+#                 a hash_columns column. For file sources, not with columns
 #   allow_duplicates  with hash_columns only: true to compare a table where some
 #                 records share hash_columns values (the first is compared, the rest
 #                 are counted and their keys listed in the change log). Default false:
@@ -91,12 +95,11 @@
 
 ["whse_fish.fiss_fish_obsrvtn_pnt_sp"]
 schedule = "weekly"
-# fish_observation_point_id (and objectid, which fit_changedetector always ignores)
-# are regenerated on refresh. hash_columns are the columns bcfishobs uses for its
-# observation_key (smnorris/bcfishobs sql/process.sql). The UTM columns stand in for
-# the geometry, which is derived from them, so records without geometry are still
-# compared
-ignore_columns = ["fish_observation_point_id"]
+# fish_observation_point_id and objectid are regenerated on refresh (bcfishobs drops
+# them too). hash_columns are the columns bcfishobs uses for its observation_key
+# (smnorris/bcfishobs sql/process.sql). The UTM columns stand in for the geometry,
+# which is derived from them, so records without geometry are still compared
+exclude_columns = ["fish_observation_point_id", "objectid"]
 # on 2026-11-24, 25 records repeated another record's hash_columns values. They are
 # identical apart from the regenerated ids (bcfishobs drops them)
 allow_duplicates = true
@@ -113,15 +116,19 @@ hash_columns = [
 
 ["whse_fish.pscis_assessment_svw"]
 schedule = "weekly"
+exclude_columns = ["objectid"]
 
 ["whse_fish.pscis_design_proposal_svw"]
 schedule = "weekly"
+exclude_columns = ["objectid"]
 
 ["whse_fish.pscis_habitat_confirmation_svw"]
 schedule = "weekly"
+exclude_columns = ["objectid"]
 
 ["whse_fish.pscis_remediation_svw"]
 schedule = "weekly"
+exclude_columns = ["objectid"]
 
 ["whse_mineral_tenure.mta_acquired_tenure_svw"]
 schedule = "weekly"
@@ -149,6 +156,7 @@ schedule = "monthly"
 
 ["whse_admin_boundaries.fadm_tfl_all_sp"]
 schedule = "monthly"
+exclude_columns = ["objectid"]
 
 ["whse_basemapping.gba_local_reg_greenspaces_sp"]
 schedule = "monthly"
@@ -164,12 +172,14 @@ schedule = "monthly"
 
 ["whse_basemapping.gns_geographical_names_sp"]
 schedule = "monthly"
+exclude_columns = ["objectid"]
 
 ["whse_environmental_monitoring.envcan_hydrometric_stn_sp"]
 schedule = "monthly"
 
 ["whse_fish.fiss_stream_sample_sites_sp"]
 schedule = "monthly"
+exclude_columns = ["objectid"]
 
 ["whse_forest_tenure.ften_managed_licence_poly_svw"]
 schedule = "monthly"
@@ -241,6 +251,7 @@ schedule = "monthly"
 
 ["whse_tantalis.ta_conservancy_areas_svw"]
 schedule = "monthly"
+exclude_columns = ["objectid"]
 
 ["whse_tantalis.ta_park_ecores_pa_svw"]
 schedule = "monthly"

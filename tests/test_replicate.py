@@ -17,7 +17,7 @@ import pandas as pd
 import pyarrow
 import pyarrow.parquet as pq
 import pytest
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point
 
 import replicate
 
@@ -26,10 +26,10 @@ pytest.importorskip("fit_changedetector")
 
 TABLE = "whse_test.keyed"
 HASHED = "whse_test.hashed"
-TABLE_METADATA = {TABLE: {"primary_key": "id"}, HASHED: {"sort_key": "id"}}
+TABLE_METADATA = {TABLE: {"primary_key": "id"}, HASHED: {"request_sort_key": "id"}}
 CONFIG = {
     TABLE: {"schedule": "weekly"},
-    HASHED: {"schedule": "weekly", "hash_columns": ["name", "geometry"], "ignore_columns": ["id"]},
+    HASHED: {"schedule": "weekly", "hash_columns": ["name", "geometry"]},
 }
 NOW = datetime(2026, 11, 24, 6, 0, tzinfo=UTC)
 
@@ -154,10 +154,18 @@ def test_bundled_config_is_valid():
             '["whse_test.hashed"]\nschedule = "weekly"\nhash_columns = ["a"]\nallow_duplicates = 1',
             "true or false",
         ),
-        ('["whse_test.keyed"]\nschedule = "weekly"\nignore_columns = ["id"]', "primary key"),
+        ('["whse_test.keyed"]\nschedule = "weekly"\nexclude_columns = ["id"]', "primary key"),
         (
-            '["whse_test.hashed"]\nschedule = "weekly"\nhash_columns = ["a"]\nignore_columns = ["a"]',
-            "both hash_columns and ignore_columns",
+            '["whse_test.hashed"]\nschedule = "weekly"\nhash_columns = ["a"]\nexclude_columns = ["a"]',
+            "both hash_columns and exclude_columns",
+        ),
+        (
+            '["whse_test.keyed"]\nschedule = "weekly"\nexclude_columns = ["geometry"]',
+            "can't include the geometry",
+        ),
+        (
+            '["whse_test.keyed"]\nschedule = "weekly"\nexclude_columns = "objectid"',
+            "must be a list",
         ),
     ],
 )
@@ -171,7 +179,7 @@ def test_key_config_generated_key_column():
     # hashed
     table = "whse_test.hashed"
     values = replicate.key_config(table, {"schedule": "weekly", "hash_columns": ["a", "b"]}, {})
-    assert values == replicate.KeyConfig(replicate.VALUE_KEY, ["a", "b"], [])
+    assert values == replicate.KeyConfig(replicate.VALUE_KEY, ["a", "b"])
     with_geometry = replicate.key_config(
         table, {"schedule": "weekly", "hash_columns": ["a", "geometry"]}, {}
     )
@@ -332,9 +340,9 @@ def test_initial_unchanged_changed(dest, download):
 def test_generated_key(dest, download):
     download.data = {HASHED: gdf([1, 2, 3], ["a", "b", "c"])}
     run(dest, download, tables=[HASHED])
-    # ids regenerated, one record renamed (hash changes: deleted + new), one moved
+    # one record renamed (hash changes: deleted + new), one moved
     download.data[HASHED] = gdf(
-        [11, 12, 13],
+        [1, 12, 13],
         ["a", "x", "c"],
         geoms=[Point(1000001, 1000000), Point(1000002, 1000000), Point(5, 5)],
     )
@@ -343,7 +351,7 @@ def test_generated_key(dest, download):
     assert record["key_generated"]
     assert record["key_column"] == replicate.HASH_KEY
     assert record["hash_columns"] == ["name", "geometry"]
-    # a unchanged (only its regenerated id differs), b->x and c moved: deleted + new
+    # a unchanged, b->x and c moved: deleted + new
     assert record["unchanged"] == 1
     assert (record["inserted"], record["deleted"]) == (2, 2)
     # the mirror file has no generated key
@@ -357,8 +365,8 @@ def test_generated_key(dest, download):
     assert changes(dest, HASHED)[0]["inserted_keys"] is None
 
 
-def test_regenerated_id_not_ignored_by_default(dest, download):
-    # without ignore_columns, a regenerated id is a real attribute change
+def test_regenerated_id_is_a_change(dest, download):
+    # a regenerated id is an attribute change: leave it out with exclude_columns
     config = {HASHED: {"schedule": "weekly", "hash_columns": ["name", "geometry"]}}
     download.data = {HASHED: gdf([1, 2], ["a", "b"])}
     kwargs = {"download": download, "table_metadata": TABLE_METADATA}
@@ -368,6 +376,38 @@ def test_regenerated_id_not_ignored_by_default(dest, download):
     )
     replicate.run(dest, config, now=NOW + timedelta(days=7), **kwargs)
     assert changes(dest, HASHED)[-1]["updated"] == 2
+
+
+def test_download_wfs_options(tmp_path, monkeypatch):
+    # columns: every column in the WFS schema but exclude_columns, so a column the
+    # source adds later is still downloaded (without exclude_columns, every column:
+    # None). sortby: a hash_columns table is sorted by them (not the geometry), then
+    # its sort key (otherwise bcdata's sort: None)
+    class WFS:
+        def get_schema(self, table):
+            assert table == TABLE.upper()
+            return {"properties": {"ID": "decimal", "OBJECTID": "decimal", "NEW": "string"}}
+
+        def get_sortkey(self, table):
+            assert table == HASHED.upper()
+            return "OBJECTID"
+
+    requested = {}
+
+    def to_parquet(table, out_path, columns=None, sortby=None):
+        requested[table] = (columns, sortby)
+        return out_path
+
+    monkeypatch.setattr(replicate.bcdata.wfs, "BCWFS", WFS)
+    monkeypatch.setattr(replicate.bcdata, "to_parquet", to_parquet)
+    config = {
+        TABLE: {"schedule": "weekly", "exclude_columns": ["objectid"]},
+        HASHED: {"schedule": "weekly", "hash_columns": ["name", "geometry"]},
+    }
+    download = replicate.Download(config, str(tmp_path))
+    download(TABLE, str(tmp_path / "keyed.parquet"))
+    download(HASHED, str(tmp_path / "hashed.parquet"))
+    assert requested == {TABLE: (["id", "new"], None), HASHED: (None, "NAME,OBJECTID")}
 
 
 def test_generated_key_null_geometry(dest, download):
@@ -473,68 +513,85 @@ def test_modified_geometry_is_update(dest, download):
     assert record["updated_keys"] == [1]
 
 
-def bbox(x, y, x2=None, y2=None):
-    return {"xmin": x, "ymin": y, "xmax": x if x2 is None else x2, "ymax": y if y2 is None else y2}
+def tile(column, row, inserted=0, deleted=0, updated=0):
+    x, y = 159587.5 + column * 10_000, 173787.5 + row * 10_000
+    return {
+        "xmin": x,
+        "ymin": y,
+        "xmax": x + 10_000,
+        "ymax": y + 10_000,
+        "inserted": inserted,
+        "deleted": deleted,
+        "updated": updated,
+    }
 
 
-def test_change_log_bboxes(dest, download):
-    # each key list has a bounding box per key: deleted records where they were,
-    # inserted ones where they are, updated ones both (moved or not)
+# a point in tile (column, row), on the 10 km grid aligned to Hectares BC
+def in_tile(column, row, dx=500):
+    return Point(159587.5 + column * 10_000 + dx, 173787.5 + row * 10_000 + 500)
+
+
+def test_change_log_tiles(dest, download):
+    # changed records are counted in each tile they touch: deleted records where they
+    # were, inserted ones where they are, updated ones in both (once in a tile)
     download.data = {
         TABLE: gdf(
             [1, 2, 3, 5],
             ["a", "b", "c", "e"],
-            geoms=[Point(1, 1), Point(2, 2), Point(3, 3), Point(5, 5)],
+            geoms=[
+                in_tile(100, 50),
+                in_tile(100, 50, 600),
+                in_tile(100, 50, 700),
+                in_tile(100, 50, 800),
+            ],
         )
     }
     run(dest, download, tables=[TABLE])
-    assert changes(dest, TABLE)[0]["deleted_bbox"] is None  # initial load: nothing compared
-    # 1 renamed, 2 moved, 3 deleted, 4 inserted, 5 loses its geometry
+    assert changes(dest, TABLE)[0]["changed_tiles"] is None  # initial load: nothing compared
+    # 1 renamed, 2 moved to (101, 50), 3 deleted, 4 inserted in (102, 50), 5 loses its
+    # geometry, 6 inserted: a diagonal line through (100, 50), (100, 51) and (101, 51)
+    # but not (101, 50), which its bounding box covers. 7 inserted on the edge between
+    # (100, 50) and (101, 50): in (101, 50)
+    x, y = 159587.5 + 100 * 10_000, 173787.5 + 50 * 10_000
     download.data[TABLE] = gdf(
-        [1, 2, 4, 5], ["A", "b", "d", "e"], geoms=[Point(1, 1), Point(20, 20), Point(4, 4), None]
+        [1, 2, 4, 5, 6, 7],
+        ["A", "b", "d", "e", "f", "g"],
+        geoms=[
+            in_tile(100, 50),
+            in_tile(101, 50),
+            in_tile(102, 50),
+            None,
+            LineString([(x + 5_000, y + 6_000), (x + 15_000, y + 16_000)]),
+            Point(x + 10_000, y + 500),
+        ],
     )
     run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
     row = changes(dest, TABLE)[-1]
-    assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == ([4], [3], [1, 2, 5])
-    assert row["inserted_bbox"] == [bbox(4, 4)]
-    assert row["deleted_bbox"] == [bbox(3, 3)]
-    assert row["updated_bbox_previous"] == [bbox(1, 1), bbox(2, 2), bbox(5, 5)]
-    assert row["updated_bbox_current"] == [bbox(1, 1), bbox(20, 20), None]
+    assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == (
+        [4, 6, 7],
+        [3],
+        [1, 2, 5],
+    )
+    assert row["changed_tiles"] == [
+        tile(100, 50, inserted=1, deleted=1, updated=3),
+        tile(100, 51, inserted=1),
+        tile(101, 50, inserted=1, updated=1),
+        tile(101, 51, inserted=1),
+        tile(102, 50, inserted=1),
+    ]
     # changes.json leaves them out, as the keys
     last = dest.read_json(TABLE, "changes.json")["changes"][-1]
-    assert not any("bbox" in k for k in last)
+    assert "changed_tiles" not in last
 
 
-def test_change_log_bboxes_no_geometry(dest, download):
+def test_change_log_tiles_no_geometry(dest, download):
     download.data = {TABLE: pd.DataFrame({"id": [1, 2], "name": ["a", "b"]})}
     run(dest, download, tables=[TABLE])
     download.data[TABLE] = pd.DataFrame({"id": [1, 3], "name": ["A", "c"]})
     run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
     row = changes(dest, TABLE)[-1]
     assert (row["inserted_keys"], row["deleted_keys"], row["updated_keys"]) == ([3], [2], [1])
-    columns = ("inserted_bbox", "deleted_bbox", "updated_bbox_previous", "updated_bbox_current")
-    assert [row[c] for c in columns] == [None] * 4
-
-
-def test_change_log_bboxes_added_to_old_log(dest, download):
-    # a change log written before the bbox columns existed: its rows get nulls,
-    # new rows the bounding boxes
-    download.data = {TABLE: gdf([1, 2], ["a", "b"], geoms=[Point(1, 1), Point(2, 2)])}
-    run(dest, download, tables=[TABLE])
-    download.data[TABLE] = gdf([1, 2], ["A", "b"], geoms=[Point(1, 1), Point(2, 2)])
-    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
-    log_table = read_table(dest, TABLE, "changes.parquet")
-    old = log_table.drop_columns([c for c in log_table.column_names if "bbox" in c])
-    buf = io.BytesIO()
-    pq.write_table(old.replace_schema_metadata(log_table.schema.metadata), buf)
-    dest.put(buf.getvalue(), TABLE, "changes.parquet")
-
-    download.data[TABLE] = gdf([1], ["A"], geoms=[Point(1, 1)])
-    assert run(dest, download, now=NOW + timedelta(days=14), tables=[TABLE]) == {}
-    rows = changes(dest, TABLE)
-    assert [r["kind"] for r in rows] == ["initial", "changed", "changed"]
-    assert rows[1]["updated_keys"] == [1] and rows[1]["updated_bbox_previous"] is None
-    assert rows[2]["deleted_keys"] == [2] and rows[2]["deleted_bbox"] == [bbox(2, 2)]
+    assert row["changed_tiles"] is None
 
 
 def test_duplicates_allowed(dest, download):
@@ -832,7 +889,7 @@ def test_find_config_problems_valid():
     toml = (
         f'["{TABLE}"]\nschedule = "weekly"\n'
         f'["{HASHED}"]\nschedule = "weekly"\nhash_columns = ["name", "geometry"]\n'
-        'ignore_columns = ["id"]'
+        'exclude_columns = ["id"]'
     )
     problems = replicate.find_config_problems(toml, TABLE_METADATA, VALIDATE_WFS)
     assert problems == []
@@ -841,14 +898,14 @@ def test_find_config_problems_valid():
 def test_find_config_problems():
     toml = (
         f'["{HASHED}"]\nschedule = "weekly"\nhash_columns = ["name", "missing"]\n'
-        'ignore_columns = ["gone"]\n'
+        'exclude_columns = ["gone"]\n'
         '["whse_test.removed"]\nschedule = "weekly"'
     )
     metadata = {**TABLE_METADATA, "whse_test.removed": {"primary_key": "id"}}
     problems = replicate.find_config_problems(toml, metadata, VALIDATE_WFS)
     assert problems == [
         (HASHED, "hash_columns `missing` not found in table"),
-        (HASHED, "ignore_columns `gone` not found in table"),
+        (HASHED, "exclude_columns `gone` not found in table"),
         ("whse_test.removed", "table not available via WFS"),
     ]
 

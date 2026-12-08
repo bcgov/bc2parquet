@@ -3,10 +3,10 @@ revision = 5
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
-    "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform == 'win32'",
+    "python_full_version >= '3.15' and sys_platform == 'emscripten'",
     "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.15' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.14' and sys_platform == 'win32'",
     "python_full_version < '3.14' and sys_platform == 'emscripten'",
@@ -318,7 +318,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", marker = "extra == 'docs'" },
-    { name = "bcdata", specifier = ">=0.19.1" },
+    { name = "bcdata", specifier = ">=0.20.0" },
     { name = "duckdb", specifier = ">=2.0" },
     { name = "fit-changedetector", specifier = ">=1.1" },
     { name = "fsspec", marker = "extra == 'docs'" },
@@ -341,7 +341,7 @@ provides-extras = ["test", "docs"]
 
 [[package]]
 name = "bcdata"
-version = "0.19.1"
+version = "0.20.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -355,9 +355,9 @@ dependencies = [
     { name = "sqlalchemy" },
     { name = "stamina" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f0/65/3c65e429dceaf592f34eb12e1dfbc7ce94917cad5bf29b11c93ea942cb97/bcdata-0.19.1.tar.gz", hash = "sha256:c56678fc06468eebdce1112f8543db66ef4d8da8da7db9e5b9ce166f4709d27c", size = 174808, upload-time = "2026-12-04T03:54:16.851Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/df/00/a3299d11328fa37195a5d1120771d2c231aedd4a36475b2133c4db6aedf4/bcdata-0.20.0.tar.gz", hash = "sha256:35576de365aee9a9b2496f6ae989c97535580e71c8d869f4ff4ce447e42d8374", size = 181031, upload-time = "2026-12-08T02:07:14.394Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/45/0a/1e74a54313e9090ce4db96a267f957f5757358c8a1881000bc5e548d8d02/bcdata-0.19.1-py3-none-any.whl", hash = "sha256:0fa0d51db0fbd8b82301f282fee8a2f01e3746d6b6d40de358bc37524580e9e8", size = 47221, upload-time = "2026-12-04T03:54:15.312Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/57/291376eac984d33eb0f2053e2f740e42dfcfdbad8236f6403b3717da826e/bcdata-0.20.0-py3-none-any.whl", hash = "sha256:6e7580c6b75f172bc3596fc60ac22c17ee5c6e1bfd28aa298a33401cd13da28e", size = 48410, upload-time = "2026-12-08T02:07:12.837Z" },
 ]
 
 [[package]]
@@ -1314,7 +1314,7 @@ wheels = [
 
 [[package]]
 name = "jupyterlab-server"
-version = "2.28.1"
+version = "2.29.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "babel" },
@@ -1325,9 +1325,9 @@ dependencies = [
     { name = "packaging" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/16/c5/08946a10b81bd64408d8b78cb352e17fe52d3ee11c2aef00a0f06e506938/jupyterlab_server-2.28.1.tar.gz", hash = "sha256:0c3c2418d51021ce280916e63dfe4cba8386b4e2787be5c25433c98f560ddb31", size = 78141, upload-time = "2026-09-15T19:22:09.935Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/34/a2/750f1bbc5f022635bcb6f1aa249b481757d165276a0eeebd4a22ff083008/jupyterlab_server-2.29.0.tar.gz", hash = "sha256:6253ab24fda184633dfbf12239a742e24a1f795eadf221f97032e1db0ce19b77", size = 79355, upload-time = "2026-12-08T11:23:10.918Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/23/d3/996332fe24f3c2458b9c353b998570dfa2631763e9a8674ba3f94c0877d0/jupyterlab_server-2.28.1-py3-none-any.whl", hash = "sha256:4bd36c7c11d872e15cefa4951e12380a47e6901687165332dd50a007cb367ad9", size = 60197, upload-time = "2026-09-15T19:22:08.201Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/bd/56c061ae28d90a062c6155a9a4932a2ecb6afb075674507344f2d1921be2/jupyterlab_server-2.29.0-py3-none-any.whl", hash = "sha256:d2d164e8bc14340afc1dfcc6bddfb31165800af41d94cbf6cae29d1ad96eb993", size = 60248, upload-time = "2026-12-08T11:23:08.192Z" },
 ]
 
 [[package]]

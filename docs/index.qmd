@@ -61,7 +61,8 @@ mirror can't be listed: start from the manifest.
   count, geometry types, bounding box, primary key, title, license, and when it was last
   checked and last changed.
 - **`changes.parquet`**: one row per change found: when, the number of records inserted,
-  deleted and updated, the keys of those records, and their bounding boxes.
+  deleted and updated, the keys of those records, and the number of changes in each
+  10 km tile.
 
 The [full reference](https://github.com/bcgov/bc2parquet/blob/main/docs/files.md) lists
 every field.
@@ -440,8 +441,8 @@ WHERE tenure_number_id IN (
 
 :::
 
-Deleted records aren't in the table any more: the log has their keys, and the bounding
-box of each (`deleted_bbox`). Before comparing keys across changes, check that the key
+Deleted records aren't in the table any more: the log has their keys, and the tiles they
+were in (`changed_tiles`). Before comparing keys across changes, check that the key
 didn't change (`rekeyed`). The
 [full reference](https://github.com/bcgov/bc2parquet/blob/main/docs/files.md#changesparquet)
 describes every column, with more examples.
