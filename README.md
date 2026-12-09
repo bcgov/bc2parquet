@@ -170,14 +170,14 @@ finds problems.
 
 ## How it works
 
-Each run reads `manifest.json` and checks the tables that are due. Schedules have 12
-hours' slack, so a weekly table is checked at the same daily run each week, until a check
-at another time (a manual run, or a retry the next day) moves it.
+Each run reads `manifest.json` and checks the tables that are due.
 
-A weekly or monthly table with a `day` (eg `day = "monday"`, or `day = 1` for the first
-of the month) is due if it hasn't been checked since that day began, in Pacific time.
-The first run on that day checks it, a table that misses its day is checked by the next
-run, and checks on other days don't move it.
+Each schedule has its days: every day (daily), Mondays (weekly), the 1st of the month
+(monthly), or the 1st of January, April, July and October (quarterly). A weekly or
+monthly table can give its own `day` (eg `day = "tuesday"`, or `day = 15`). A table is
+due if it hasn't been checked since its last scheduled day began, in Pacific time. The
+first run on that day checks it, a table that misses its day is checked by the next run,
+and checks on other days (a manual run, or a retry) don't move it.
 
 A table with `schedule = "manual"` is loaded by the next run after it is added, then
 checked only when a run names it (`--tables`, or the workflow's `tables` input). A

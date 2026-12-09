@@ -461,7 +461,7 @@ def test_unchanged_source_not_downloaded(tmp_path, dest, monkeypatch):
     assert (entry["status"], entry["checked"]) == ("unchanged", later.isoformat())
     # the options it was written with changed: downloaded again
     config[LAKES]["columns"] = ["waterbody_poly_id", "gnis_name_1"]
-    assert "downloaded" in run(dest, config, now=later + timedelta(days=30))[LAKES]
+    assert "downloaded" in run(dest, config, now=later + timedelta(days=31))[LAKES]
 
 
 def test_changed_source(tmp_path, dest):
@@ -653,13 +653,16 @@ def test_shared_source_schedule():
 
 def test_shared_source_day():
     text = (
-        '["a"]\nschedule = "weekly"\nday = "monday"\nsource = "/x.zip"\nprimary_key = "id"\n'
+        '["a"]\nschedule = "weekly"\nday = "friday"\nsource = "/x.zip"\nprimary_key = "id"\n'
         '["b"]\nschedule = "weekly"\nsource = "/x.zip"\nprimary_key = "id"\n'
     )
     with pytest.raises(replicate.ConfigError, match="must share a schedule"):
         replicate.load_config(text, table_metadata={})
-    text = text.replace('weekly"\nsource', 'weekly"\nday = "monday"\nsource')
-    assert replicate.load_config(text, table_metadata={})["b"]["day"] == "monday"
+    text = text.replace('weekly"\nsource', 'weekly"\nday = "friday"\nsource')
+    assert replicate.load_config(text, table_metadata={})["b"]["day"] == "friday"
+    # the default day: the same as giving it
+    text = text.replace('day = "friday"', 'day = "monday"', 1).replace('\nday = "friday"', "")
+    replicate.load_config(text, table_metadata={})
 
 
 def test_find_source_problems(tmp_path):
@@ -799,7 +802,7 @@ def test_partitioned_unchanged(tmp_path, dest, monkeypatch):
 
     # an option changed: downloaded and compared (nothing to upload), then recorded
     config[STREAMS]["columns"] = ["waterbody_poly_id", "gnis_name_1", "area_ha"]
-    assert run(dest, config, now=later + timedelta(days=30)) == {}
+    assert run(dest, config, now=later + timedelta(days=31)) == {}
     entry = manifest_entry(dest)
     assert entry["status"] == "unchanged"
     assert entry["source_checked"]["options"]["columns"] == config[STREAMS]["columns"]
