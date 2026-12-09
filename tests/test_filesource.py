@@ -1320,3 +1320,49 @@ def test_remote_listing_missing_source(session, monkeypatch):
     with pytest.raises(requests.HTTPError):
         filesource.remote_gdal_path(URL)
     assert session.calls == 1
+
+
+# The hashes of fixed tables, written as replication writes them. A dependency update
+# (pyarrow, geoarrow, geopandas, duckdb, GDAL via pyogrio, bcdata) that changes how a
+# table is read, typed, ordered or hashed changes these, and would make every affected
+# mirror table log a change with no change in its data. So this test fails on such an
+# update's PR: update the hashes only as a decision, expecting the mirror to log those
+# changes. The failure message shows the new hashes to copy here. These are from
+# pyarrow 26.0.1, duckdb 2.0.1, geopandas 1.2.1, shapely 2.2.0, pyogrio 0.13.0
+# (GDAL 3.12.4), bcdata 0.21.0, geoarrow-pyarrow 0.3.0, numpy 2.5.5 and pandas
+# 3.1.2: update this list with the hashes.
+EXPECTED_HASHES = {
+    LAKES: {
+        "schema_hash": "sha256:5b01819b2925cf2d65f3905e9b502c5f1870ce2cc74e16b50b87b18c0aaaa10f",
+        "content_hash": "sha256:ce9199ac627874254475d6c2c3c5d580e1d76af6bf4615f199e0d182b03e2e28",
+    },
+    CODES: {
+        "schema_hash": "sha256:0436081fd685cd126db2eea3aea434840d32d8ec5b2501522bf5195958970c00",
+        "content_hash": "sha256:3eb5c0766bb445af563b04467e948dee826ed197a6a51093f0957b3a8c79a2dc",
+    },
+    STREAMS: {
+        "content_hash": "sha256:ecb7864317d26c3899b0176ded9c30ebe86e15bd87df0608f65108bef4ae99a7"
+    },
+}
+
+
+def test_hashes_unchanged(tmp_path, dest):
+    source = write_source(
+        tmp_path / "tables",
+        {
+            "FWA_LAKES_POLY": lakes([1, 2, 3], ["a", "b", None]),
+            "FWA_EDGE_TYPE_CODES": codes([(1, "x"), (2, None)]),
+        },
+    )
+    partitioned = write_source(
+        tmp_path / "partitions",
+        {"AAAA": lakes([1, 2], ["a", "b"]), "BBBB": lakes([3], [None])},
+    )
+    assert run(dest, {**config_for(source), **partitioned_config(partitioned)}) == {}
+    hashes = {
+        table: {k: footer(dest, table)[k] for k in ("schema_hash", "content_hash")}
+        for table in (LAKES, CODES)
+    }
+    # a partitioned table's: of its partitions' content hashes
+    hashes[STREAMS] = {"content_hash": manifest_entry(dest)["content_hash"]}
+    assert hashes == EXPECTED_HASHES
