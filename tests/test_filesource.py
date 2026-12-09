@@ -1327,7 +1327,10 @@ def test_remote_listing_missing_source(session, monkeypatch):
 # table is read, typed, ordered or hashed changes these, and would make every affected
 # mirror table log a change with no change in its data. So this test fails on such an
 # update's PR: update the hashes only as a decision, expecting the mirror to log those
-# changes.
+# changes. The failure message shows the new hashes to copy here. These are from
+# pyarrow 26.0.1, duckdb 2.0.1, geopandas 1.2.1, shapely 2.2.0, pyogrio 0.13.0
+# (GDAL 3.12.4), bcdata 0.21.0, geoarrow-pyarrow 0.3.0, numpy 2.5.5 and pandas
+# 3.1.2: update this list with the hashes.
 EXPECTED_HASHES = {
     LAKES: {
         "schema_hash": "sha256:5b01819b2925cf2d65f3905e9b502c5f1870ce2cc74e16b50b87b18c0aaaa10f",
