@@ -146,22 +146,18 @@ STATE_FIELDS = (
 # tell "config needs fixing" apart from "the check could not run"
 EXIT_PROBLEMS_FOUND = 3
 
-# a table's schedule: how long after a check it is due again. A "manual" table is
-# due only for its initial load, then when a run names it (--tables): never in a run
-# of all tables, even with --force, as a large WFS table would be downloaded whole
-SCHEDULES = {
-    "daily": timedelta(days=1),
-    "weekly": timedelta(days=7),
-    "monthly": timedelta(days=30),
-    "quarterly": timedelta(days=91),
-    "manual": None,
-}
-# scheduled runs start at about the same time each day, so a table checked a little
-# after the start of one run is still due at the start of the run one interval later
-SCHEDULE_TOLERANCE = timedelta(hours=12)
-# a weekly or monthly table may have a day (a day of the week, or of the month): it's
-# then due if not checked since that day began, in this time zone, whenever its last
-# check was
+# a table's schedule. A table is due if it hasn't been checked since its last
+# scheduled day began (day_start): every day, a day of the week (weekly), a day of the
+# month (monthly), or the 1st of January, April, July and October (quarterly). So a
+# table that misses its day is checked by the next run, and checks on other days (a
+# manual run, a retry) don't move it. A "manual" table is due only for its initial
+# load, then when a run names it (--tables): never in a run of all tables, even with
+# --force, as a large WFS table would be downloaded whole
+SCHEDULES = ("daily", "weekly", "monthly", "quarterly", "manual")
+# the day a weekly or monthly table is checked, unless it gives its own: so tables on
+# the same schedule are checked together, whenever each was first loaded
+DEFAULT_DAYS = {"weekly": "monday", "monthly": 1}
+# days begin at midnight in this time zone
 SCHEDULE_TIMEZONE = ZoneInfo("America/Vancouver")
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
@@ -337,8 +333,8 @@ def load_config(text=None, table_metadata=None):
     for table, fields in tables.items():
         if "source" in fields:
             schedule = fields["schedule"]
-            if "day" in fields:
-                schedule += f" ({fields['day']})"
+            if scheduled_day(fields) is not None:
+                schedule += f" ({scheduled_day(fields)})"
             schedules.setdefault(fields["source"], {})[table] = schedule
     for source, by_table in schedules.items():
         if len(set(by_table.values())) > 1:
@@ -553,27 +549,33 @@ def find_source_problems(config, manifest=None):
     return problems
 
 
+def scheduled_day(fields):
+    """A weekly or monthly table's day: its own, or DEFAULT_DAYS'. None for others"""
+    return fields.get("day", DEFAULT_DAYS.get(fields["schedule"]))
+
+
 def is_due(fields, entry, now):
     """True if the table has never been checked, or (a scheduled table) its last
-    successful check is older than its schedule: before its day last began, if it has
-    one"""
+    successful check was before its scheduled day last began"""
     if not entry or not entry.get("checked"):
         return True
     if fields["schedule"] == "manual":
         return False
-    checked = datetime.fromisoformat(entry["checked"])
-    if "day" in fields:
-        return checked < day_start(fields, now)
-    return now >= checked + SCHEDULES[fields["schedule"]] - SCHEDULE_TOLERANCE
+    return datetime.fromisoformat(entry["checked"]) < day_start(fields, now)
 
 
 def day_start(fields, now):
-    """The start (midnight in SCHEDULE_TIMEZONE) of the most recent occurrence of a
-    table's day, at or before now"""
+    """The start (midnight in SCHEDULE_TIMEZONE) of a scheduled table's most recent
+    scheduled day, at or before now"""
     today = now.astimezone(SCHEDULE_TIMEZONE).date()
-    day = fields["day"]
-    if fields["schedule"] == "weekly":
+    schedule = fields["schedule"]
+    day = scheduled_day(fields)
+    if schedule == "daily":
+        date = today
+    elif schedule == "weekly":
         date = today - timedelta(days=(today.weekday() - WEEKDAYS.index(day)) % 7)
+    elif schedule == "quarterly":
+        date = today.replace(month=(today.month - 1) // 3 * 3 + 1, day=1)
     elif today.day >= day:
         date = today.replace(day=day)
     else:

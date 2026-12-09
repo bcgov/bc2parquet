@@ -53,7 +53,9 @@ jobs:
   replicate:
     runs-on: ubuntu-latest
     environment: replication
-    timeout-minutes: 240
+    # GitHub's limit (6 hours). A full load of every table took 2h16m (2026-12-09);
+    # the retry job, with only the failed tables, keeps 240
+    timeout-minutes: 360
     outputs:
       failed: ${{ steps.replicate.outputs.failed }}
     env:

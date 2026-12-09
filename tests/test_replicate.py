@@ -206,13 +206,29 @@ def test_key_config_generated_key_column():
 
 
 def test_is_due():
-    fields = {"schedule": "weekly"}
-    assert replicate.is_due(fields, None, NOW)
-    checked = {"checked": (NOW - timedelta(days=3)).isoformat()}
-    assert not replicate.is_due(fields, checked, NOW)
-    # checked a little after the start of last week's run: still due this week
-    checked = {"checked": (NOW - timedelta(days=7) + timedelta(minutes=20)).isoformat()}
-    assert replicate.is_due(fields, checked, NOW)
+    assert replicate.is_due({"schedule": "weekly"}, None, NOW)  # never checked
+    assert replicate.is_due({"schedule": "weekly"}, {}, NOW)
+
+
+def test_is_due_daily():
+    fields = {"schedule": "daily"}
+    run = pacific(2026, 12, 8, 2, 20)
+    # yesterday's run, even if it ran late: due
+    assert replicate.is_due(fields, checked_at(2026, 12, 7, 23, 59), run)
+    # checked today (eg a manual run after midnight): not due until tomorrow
+    assert not replicate.is_due(fields, checked_at(2026, 12, 8, 0, 30), run)
+
+
+def test_is_due_quarterly():
+    fields = {"schedule": "quarterly"}
+    # due from the 1st of January, April, July and October
+    checked = checked_at(2026, 12, 9, 2, 20)
+    assert not replicate.is_due(fields, checked, pacific(2026, 12, 31, 23, 0))
+    assert replicate.is_due(fields, checked, pacific(2027, 1, 1, 2, 20))
+    checked = checked_at(2027, 1, 1, 2, 20)
+    assert not replicate.is_due(fields, checked, pacific(2027, 3, 31, 2, 20))
+    assert replicate.is_due(fields, checked, pacific(2027, 4, 1, 2, 20))
+    assert replicate.is_due(fields, checked_at(2027, 6, 30, 2, 20), pacific(2027, 7, 1, 2, 20))
 
 
 def pacific(*args):
@@ -257,6 +273,22 @@ def test_is_due_day_of_month():
     checked = checked_at(2026, 12, 20, 2, 20)
     assert not replicate.is_due(fields, checked, pacific(2027, 1, 14, 23, 59))
     assert replicate.is_due(fields, checked, pacific(2027, 1, 15, 0, 0))
+
+
+def test_default_days():
+    # weekly tables on Monday, monthly on the 1st, unless they give a day
+    weekly = {"schedule": "weekly"}
+    assert replicate.is_due(weekly, checked_at(2026, 12, 6, 23, 0), pacific(2026, 12, 7, 2, 20))
+    assert not replicate.is_due(
+        weekly, checked_at(2026, 12, 7, 2, 20), pacific(2026, 12, 13, 23, 0)
+    )
+    monthly = {"schedule": "monthly"}
+    assert replicate.is_due(monthly, checked_at(2026, 11, 30, 2, 20), pacific(2026, 12, 1, 2, 20))
+    assert not replicate.is_due(
+        monthly, checked_at(2026, 12, 1, 2, 20), pacific(2026, 12, 31, 2, 20)
+    )
+    own = {"schedule": "weekly", "day": "friday"}
+    assert not replicate.is_due(own, checked_at(2026, 12, 4, 2, 20), pacific(2026, 12, 7, 2, 20))
 
 
 def test_day_start():
