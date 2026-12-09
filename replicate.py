@@ -809,6 +809,33 @@ def count_duplicates(path, hash_columns):
         ).fetchall()[0][0]
 
 
+def check_unique(table, paths, keys):
+    """Raise DuplicateKeyError if records repeat the key's values: those of
+    hash_columns, or of the primary key. paths: one file, or a partitioned table's
+    files (checked together: keys must be unique across partitions)"""
+    columns = keys.hash_columns or [keys.column]
+    n_duplicates = count_duplicates(paths, columns)
+    if n_duplicates:
+        hint = (
+            " Add columns to hash_columns, or set allow_duplicates = true"
+            if keys.hash_columns
+            else ""
+        )
+        raise DuplicateKeyError(
+            f"{table}: {n_duplicates} records repeat the {columns} values of another record.{hint}"
+        )
+
+
+def add_column_changes(row, columns):
+    """Record schema_changes' result in a change log row. A column added or removed
+    changes the data, even if no value did"""
+    row["columns_added"] = columns["added"]
+    row["columns_removed"] = columns["removed"]
+    row["columns_retyped"] = json.dumps(columns["retyped"]) if columns["retyped"] else None
+    if columns["added"] or columns["removed"]:
+        row["data_changed"] = True
+
+
 def _hash_text(series):
     """A numeric column as text for hashing, the same whatever type bcdata inferred.
 
@@ -1538,15 +1565,10 @@ def replicate_table(dest, table, fields, now, download, table_metadata=None, bef
         ):
             entry["source_checked"] = download.source_state(table)
         # check every download, not only changed ones, so a key that stops being
-        # unique is reported the first time it happens
+        # unique is reported the first time it happens. (A primary key is checked as
+        # the file is written: by bcdata, or by filesource)
         if keys.hash_columns and not keys.allow_duplicates:
-            n_duplicates = count_duplicates(new_path, keys.hash_columns)
-            if n_duplicates:
-                raise DuplicateKeyError(
-                    f"{table}: {n_duplicates} records repeat the hash_columns values of "
-                    "another record. Add columns to hash_columns, or set "
-                    "allow_duplicates = true"
-                )
+            check_unique(table, new_path, keys)
 
         same_content = bool(previous_meta) and (
             previous_meta["content_hash"] == new_meta["content_hash"]
@@ -1596,14 +1618,9 @@ def replicate_table(dest, table, fields, now, download, table_metadata=None, bef
             previous_path = os.path.join(tmpdir, "previous.parquet")
             dest.download(previous_path, *mirror_parts(table))
             row["kind"] = "changed"
-            columns = schema_changes(previous_path, new_path)
             summary = diff_files(previous_path, new_path, keys)
             row.update(summary)
-            row["columns_added"] = columns["added"]
-            row["columns_removed"] = columns["removed"]
-            row["columns_retyped"] = json.dumps(columns["retyped"]) if columns["retyped"] else None
-            if columns["added"] or columns["removed"]:
-                row["data_changed"] = True
+            add_column_changes(row, schema_changes(previous_path, new_path))
             counts = {k: summary[k] for k in ("inserted", "deleted", "updated", "duplicates")}
             log.info(f"{table}: changed {counts}")
 
@@ -1993,14 +2010,8 @@ def replicate_partitioned(dest, table, fields, now, download, keys, before):
         new_meta = partitioned_state(new_parts)
         result["source_checked"] = download.source_state(table)
         # keys must be unique across partitions, not just within each
-        key_columns = keys.hash_columns or [keys.column]
         if not keys.allow_duplicates:
-            n_duplicates = count_duplicates(list(new.values()), key_columns)
-            if n_duplicates:
-                raise DuplicateKeyError(
-                    f"{table}: {n_duplicates} records repeat the {key_columns} values of "
-                    "another record"
-                )
+            check_unique(table, list(new.values()), keys)
 
         def upload_partitions(changed):
             uploaded = dict(mirror)
@@ -2056,11 +2067,7 @@ def replicate_partitioned(dest, table, fields, now, download, keys, before):
             row["kind"] = "changed"
             summary, changed, columns = diff_partitions(table, dest, mirror, new, keys, tmpdir)
             row.update(summary)
-            row["columns_added"] = columns["added"]
-            row["columns_removed"] = columns["removed"]
-            row["columns_retyped"] = json.dumps(columns["retyped"]) if columns["retyped"] else None
-            if columns["added"] or columns["removed"]:
-                row["data_changed"] = True
+            add_column_changes(row, columns)
             row["partitions_added"] = sorted(set(new) - set(mirror))
             row["partitions_removed"] = sorted(set(mirror) - set(new))
             row["partitions_changed"] = sorted(set(changed) & set(mirror) & set(new))
