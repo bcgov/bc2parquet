@@ -74,7 +74,7 @@ reworked change log may not be worth converting.
 ### Release
 
 1. Merge to `main`.
-2. Before the next scheduled run at 09:17 UTC, disable the replicate workflow.
+2. Before the next scheduled run, disable the replicate workflow.
 3. Run the migration, or delete every file under the destination prefix and start a full
    load.
 4. Tag the merge commit and push the tag:
