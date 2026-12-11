@@ -1,60 +1,50 @@
 # Releasing bc2parquet
 
-## Version numbers
+## Releases
 
-Releases are tagged like `v1.2.0`: a major, minor and patch number.
+bc2parquet is released only when the format of the files written to the destination
+changes. Release `v1` writes the files described in `schema/v1/`, so anyone reading the
+data against `schema/v1/` can rely on it until `v2`.
 
-The major number matches the version of the format of the files written to the
-destination. Release `v1.x.x` writes the files described in `schema/v1/`, so anyone reading
-the data against `schema/v1/` can rely on every `v1` release.
-
-Every data file and change log row records the commit that wrote it, in
-`bc2parquet_commit`. To find the release a commit belongs to, run:
+Everything else, including fixes, new tables and dependency updates, is merged to `main`
+and runs from there without a release. Every data file and change log row records the
+commit that wrote it, in `bc2parquet_commit`. To find the release a commit belongs to, run:
 
 ```
 git describe --tags --match 'v[0-9]*' <commit>
 ```
 
-## Which number to raise
+Before v1, bc2parquet is in alpha: `schema/v0/` can change at any time without a new
+release.
 
-**Major** (`v1.4.2` → `v2.0.0`) if the change could break someone reading the data. For
-example:
+## Changes that need a release
+
+Release a new version if a change could break someone reading the data. For example:
 
 - a file moves or is removed
 - a field in the manifest, or a column in a change log, is removed, renamed or changes type
 - a value keeps its name but changes meaning
 
-**Minor** (`v1.4.2` → `v1.5.0`) if readers can safely ignore the change. For example:
+New fields, columns or files that readers can safely ignore don't need a release: add them
+to the current `schema/vN/`.
 
-- a new field, column or file
-- a dependency update that changes the files written without changing their format (the
-  tests flag these)
+## Dependency updates that change the files written
 
-**Patch** (`v1.4.2` → `v1.4.3`) for fixes that don't change the files written.
+An update to a library that reads, types, orders or hashes tables can change the hashes
+of files whose data hasn't changed. Every affected table then logs a change on the next
+run. `test_hashes_unchanged` in `tests/test_filesource.py` fails the update's PR when this
+happens.
 
-Before v1, bc2parquet is in alpha: `schema/v0/` can change at any time without a new major
-version.
+To accept such an update:
 
-## Adding and removing tables
+1. In the update's PR, add a commit that sets `EXPECTED_HASHES` to the new hashes and
+   updates the library versions listed above it. In the commit message, name the library
+   and version, list the tables that will log a change with no change in their data, and
+   say why.
+2. Merge the PR with a merge commit, not a squash, so that commit stays in the history
+   that `bc2parquet_commit` points readers to.
 
-The tables to download are listed in `replication.toml`, so adding or removing one is a
-commit like any other. It doesn't need a release: the format stays the same, and the
-manifest lists the tables at the destination. A table removed from `replication.toml` stays
-at the destination, marked `"replicated": false`. The `bc2parquet_commit` of each file and
-change log row records the exact configuration that wrote it.
-
-## Releasing a minor or patch version
-
-1. Set `version` in `pyproject.toml`, and run `uv lock`.
-2. Merge to `main`.
-3. Tag the merge commit and push the tag:
-   ```
-   git tag -a v1.5.0 -m "v1.5.0"
-   git push origin v1.5.0
-   ```
-4. Optionally, create a GitHub release from the tag that summarises the changes.
-
-## Releasing a major version
+## Releasing a new version
 
 This example goes from v1 to v2.
 
@@ -65,7 +55,7 @@ This example goes from v1 to v2.
 2. In `replicate.py`, set `SCHEMA_DIR` to `("schema", "v2")` and `MANIFEST_VERSION` to `2`.
 3. Replace references to `schema/v1` in `README.md`, `docs/files.md`, `tests/conftest.py`
    and the `replicate.py` docstrings.
-4. Set `version` in `pyproject.toml` to `2.0.0`, then run `uv lock` and the tests.
+4. Set `version` in `pyproject.toml` to `"2"`, then run `uv lock` and the tests.
 
 ### Choose how to move the destination to the new format
 
@@ -87,18 +77,22 @@ reworked change log may not be worth converting.
 2. Before the next scheduled run at 09:17 UTC, disable the replicate workflow.
 3. Run the migration, or delete every file under the destination prefix and start a full
    load.
-4. Tag the merge commit `v2.0.0` and push the tag.
+4. Tag the merge commit and push the tag:
+   ```
+   git tag -a v2 -m "v2"
+   git push origin v2
+   ```
 5. Re-enable the replicate workflow.
 6. Create a GitHub release from the tag. Describe the format change, and say whether the
    destination was migrated or rebuilt so readers know how far back the change history goes.
 
 Either way, the destination then holds only `schema/v2/`, as every file there is in the
-new format. The v1 schemas can still be found in this repository at any `v1.x.x` tag.
+new format. The v1 schemas can still be found in this repository at the `v1` tag.
 
-## The first release (v1.0.0)
+## The first release (v1)
 
-Follow the major release steps, moving from `schema/v0/` to `schema/v1/`. Also remove the
-alpha wording from:
+Follow the steps above, moving from `schema/v0/` to `schema/v1/`. Also remove the alpha
+wording from:
 
 - the description in `layout.json`
 - the `manifest_version` description in `manifest.schema.json`
