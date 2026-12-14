@@ -99,9 +99,8 @@ schedule = "weekly"
 # unstable keys, often refreshed at source
 exclude_columns = ["fish_observation_point_id", "objectid"]
 allow_duplicates = true
-# these columns form a somewhat stable key
-# but note that ordering of values in life_stage_code can be unstable,
-# but handling this quirk is out of scope for this config
+# these columns form a fairly stable key. The order of values in life_stage_code (and
+# activity_code) can change at the source; handling that is out of scope here
 hash_columns = [
     "source",
     "species_code",
@@ -134,7 +133,7 @@ schedule = "weekly"
 
 ["whse_tantalis.ta_crown_tenures_svw"]
 schedule = "weekly"
-# intrid_sid + tenure stage is not quite unique, but good enough
+# intrid_sid + tenure_stage is not quite unique, but good enough
 # (5 pairs of records in Dec 2026)
 allow_duplicates = true
 hash_columns = ["intrid_sid", "tenure_stage"]
@@ -246,7 +245,8 @@ schedule = "monthly"
 # watershed group). The schemas match the WFS tables, so the BCGW names are used.
 # Described by the WFS tables' catalogue records, except the code and 20k_50k tables
 # (not on the WFS, no record).
-# Note that ids are stored as doubles in the geodatabase: column_types casts them to integer
+# Note that ids are stored as doubles in the geodatabase: column_types casts them to
+# integers
 
 ["whse_basemapping.fwa_assessment_watersheds_poly"]
 schedule = "monthly"
@@ -391,7 +391,7 @@ catalogue = "whse_basemapping.fwa_watersheds_poly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_WATERSHEDS_POLY.zip"
 partition_tables = "[A-Z]{4}"
 primary_key = "watershed_feature_id"
-# COTR has an extra column (LWSC_ASSIGNED) so common columns to retain are listed here
+# COTR has an extra column (LWSC_ASSIGNED), so common columns to retain are listed here
 columns = [
   "watershed_feature_id", "watershed_group_id", "watershed_type", "gnis_id_1", "gnis_name_1",
   "gnis_id_2", "gnis_name_2", "gnis_id_3", "gnis_name_3", "waterbody_id", "waterbody_key",
@@ -404,11 +404,12 @@ columns = [
 column_types = { watershed_feature_id = "int32", watershed_group_id = "int32" }
 
 # ParcelMap BC parcel fabric
-# A file is available, so that source is used instead of WFS - and the file's schema matches WFS.
-# No stable primary key is available so PID is used for tracking changes (null for >200k parcels)
-# (mostly Interest, Building Strata footprints and Road parcels), and 95
-# PIDs are on more than one record (mostly Building Strata), so duplicates are allowed:
-# changes to parcels without a PID aren't tracked.
+# A file is available, so that source is used instead of the WFS; its schema matches the
+# WFS table's.
+# No stable primary key is available, so PID is used to track changes. PID is null for
+# over 200k parcels (mostly Interest, Building Strata footprints and Road parcels), and
+# 95 PIDs are on more than one record (mostly Building Strata), so duplicates are
+# allowed: changes to parcels without a PID aren't tracked.
 ["whse_cadastre.pmbc_parcel_fabric_poly_svw"]
 schedule = "weekly"
 catalogue = "whse_cadastre.pmbc_parcel_fabric_poly_svw"
@@ -420,15 +421,16 @@ hash_columns = ["pid"]
 # Vegetation Resources Inventory, rank 1 layer. Too large for the WFS: the file is a
 # 4.2 GB zip (VEG_COMP_LYR_R1_POLY_2025.gdb.zip, published 2026-05-20), named for its
 # year. The schema matches the BCGW's, so the BCGW name is used.
-# Refreshed by hand, yearly. The majority of records change each year, so changes are not tracked
-# Load the new year as an initial load instead.
+# Refreshed by hand, yearly. The majority of records change each year, so changes are
+# not tracked. Load the new year as an initial load instead.
 #   1. update source to the new year's file
 #   2. delete the table's files from the mirror, all under the prefix
 #      <dest>/whse_forest_vegetation.veg_comp_lyr_r1_poly/:
 #      whse_forest_vegetation.veg_comp_lyr_r1_poly.parquet, changes.parquet and
 #      changes.json
 #   3. run with --tables whse_forest_vegetation.veg_comp_lyr_r1_poly
-# Since scheduled loads are not required, running locally is generally advised (vs GHA)
+# Since scheduled loads are not required, running locally is generally advised (rather
+# than in GitHub Actions)
 ["whse_forest_vegetation.veg_comp_lyr_r1_poly"]
 schedule = "manual"
 catalogue = "whse_forest_vegetation.veg_comp_lyr_r1_poly"
