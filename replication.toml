@@ -427,13 +427,24 @@ column_types = { watershed_feature_id = "int32", watershed_group_id = "int32" }
 # ParcelMap BC parcel fabric. Also on the WFS, but the file is much quicker to download
 # (348 MB zip, 2,503,727 polygons on 2026-12-03). The schema matches the WFS table's, so
 # the BCGW name is used. The source is updated weekly. Tested locally 2026-12-03: 273 MB
-# file; initial load 1 minute, peak memory 4.9 GB; compare 1.5 minutes, peak memory
-# 13.4 GB
+# file; initial load 1 minute, peak memory 4.9 GB.
+# parcel_fabric_poly_id is renumbered when the source is reloaded: between the files of
+# 2026-12-09 and 2026-12-14 every parcel got a new id (#44). The key is the PID, the
+# Land Title Register's permanent parcel identifier. It is null for 214,299 parcels
+# (2026-12-14: mostly Interest, Building Strata footprints and Road parcels), and 95
+# PIDs are on more than one record (mostly Building Strata), so duplicates are allowed:
+# changes to parcels without a PID aren't tracked. Tested locally on those files: 259
+# inserted, 87 deleted, 10,047 updated; compare 40 seconds, peak memory 16.7 GB
 ["whse_cadastre.pmbc_parcel_fabric_poly_svw"]
 schedule = "weekly"
 catalogue = "whse_cadastre.pmbc_parcel_fabric_poly_svw"
 source = "https://pub.data.gov.bc.ca/datasets/4cf233c2-f020-4f7a-9b87-1923252fbc24/pmbc_parcel_fabric_poly_svw.zip"
-primary_key = "parcel_fabric_poly_id"
+exclude_columns = ["parcel_fabric_poly_id"]
+allow_duplicates = true
+hash_columns = ["pid"]
+# the key changed from parcel_fabric_poly_id: remove once the change log has a row with
+# the new key
+rekey = true
 
 # Vegetation Resources Inventory, rank 1 layer. Too large for the WFS: the file is a
 # 4.2 GB zip (VEG_COMP_LYR_R1_POLY_2025.gdb.zip, published 2026-05-20), named for its
