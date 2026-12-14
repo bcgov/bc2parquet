@@ -442,9 +442,6 @@ source = "https://pub.data.gov.bc.ca/datasets/4cf233c2-f020-4f7a-9b87-1923252fbc
 exclude_columns = ["parcel_fabric_poly_id"]
 allow_duplicates = true
 hash_columns = ["pid"]
-# the key changed from parcel_fabric_poly_id: remove once the change log has a row with
-# the new key
-rekey = true
 
 # Vegetation Resources Inventory, rank 1 layer. Too large for the WFS: the file is a
 # 4.2 GB zip (VEG_COMP_LYR_R1_POLY_2025.gdb.zip, published 2026-05-20), named for its
