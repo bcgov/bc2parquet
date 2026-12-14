@@ -96,14 +96,11 @@
 
 ["whse_fish.fiss_fish_obsrvtn_pnt_sp"]
 schedule = "weekly"
-# fish_observation_point_id and objectid are regenerated on refresh (bcfishobs drops
-# them too). hash_columns are the columns bcfishobs uses for its observation_key
-# (smnorris/bcfishobs sql/process.sql). The UTM columns stand in for the geometry,
-# which is derived from them, so records without geometry are still compared
+# unstable keys, often refreshed at source
 exclude_columns = ["fish_observation_point_id", "objectid"]
-# on 2026-11-24, 25 records repeated another record's hash_columns values. They are
-# identical apart from the regenerated ids (bcfishobs drops them)
 allow_duplicates = true
+# these columns form a fairly stable key. The order of values in life_stage_code (and
+# activity_code) can change at the source; handling that is out of scope here
 hash_columns = [
     "source",
     "species_code",
@@ -136,11 +133,8 @@ schedule = "weekly"
 
 ["whse_tantalis.ta_crown_tenures_svw"]
 schedule = "weekly"
-# objectid appears to be regenerated on refresh (contiguous from 1 on 2026-12-03), so
-# a natural key is used. intrid_sid identifies the interest parcel; on 2026-12-03, 31
-# parcels had both an APPLICATION and a TENURE record (differing only in stage and
-# status), so tenure_stage is included. A parcel moving from application to tenure is
-# then reported as deleted + new. 5 pairs of records were identical apart from objectid
+# intrid_sid + tenure_stage is not quite unique, but good enough
+# (5 pairs of records in Dec 2026)
 allow_duplicates = true
 hash_columns = ["intrid_sid", "tenure_stage"]
 
@@ -184,11 +178,7 @@ exclude_columns = ["objectid"]
 
 ["whse_forest_tenure.ften_managed_licence_poly_svw"]
 schedule = "monthly"
-# objectid may not be stable, so a natural composite key is used (without the
-# geometry, so geometry edits are reported as modifications). Unique across all 3,656
-# records on 2026-12-01; a map block's schedule A and B polygons share an amendment, and
-# an amendment can be ACTIVE and RETIRED. A change of amendment or status is reported
-# as deleted + new
+# objectid may not be stable, so a natural composite key is used
 hash_columns = [
     "forest_file_id",
     "map_block_id",
@@ -202,12 +192,6 @@ schedule = "monthly"
 
 ["whse_forest_tenure.ften_road_section_lines_svw"]
 schedule = "monthly"
-# a road section within a forest tenure file - a natural composite key, keyed
-# without geometry so that geometry edits are reported as modifications.
-# forest_file_id + road_section_id alone is not unique: on 2026-11-24, 558 sections
-# each had an ACTIVE and a PENDING record, so life_cycle_status_code is included
-# (unique across all 287,122 records). A section going from PENDING to ACTIVE is
-# then reported as deleted + new. Stability is unchecked
 hash_columns = ["forest_file_id", "road_section_id", "life_cycle_status_code"]
 
 ["whse_forest_vegetation.ogsr_priority_def_area_cur_sp"]
@@ -215,16 +199,12 @@ schedule = "monthly"
 
 ["whse_forest_vegetation.veg_burn_severity_same_yr_sp"]
 schedule = "monthly"
-# the current year's burn severity mapping. brn_svy_sy_sysid and objectid are both
-# contiguous from 1 (2026-12-01), so the table looks reloaded on each update: hash the
-# geometry instead. fire_year + fire_number + geometry is unique (53,992 records);
+# fire_year + fire_number + geometry is unique (53,992 records);
 # burn_severity_rating is left out so a rating change is reported as a modification
 hash_columns = ["fire_year", "fire_number", "geometry"]
 
 ["whse_forest_vegetation.veg_burn_severity_sp"]
 schedule = "monthly"
-# the largest table (1,052,865 polygons). Tested locally 2026-12-01: download about
-# 17 minutes, 289 MB file, peak memory 2.4 GB (initial load) and 7.6 GB (compare)
 
 ["whse_forest_vegetation.veg_consolidated_cut_blocks_sp"]
 schedule = "monthly"
@@ -235,9 +215,7 @@ schedule = "monthly"
 ["whse_land_and_natural_resource.prot_historical_fire_polys_sp"]
 schedule = "monthly"
 # no id column, and a fire is often several polygons with identical attributes, so
-# the geometry is hashed. fire_date separates one pair with the same geometry
-# (2006 fire G70278). On 2026-12-01 one pair (1958 fire R00207) was identical in
-# every column
+# the geometry is hashed. Some minor duplication exists.
 hash_columns = ["fire_year", "fire_number", "fire_date", "geometry"]
 allow_duplicates = true
 
@@ -266,8 +244,9 @@ schedule = "monthly"
 # Freshwater Atlas (FWA_BC.zip: the tables of the FWA that aren't partitioned by
 # watershed group). The schemas match the WFS tables, so the BCGW names are used.
 # Described by the WFS tables' catalogue records, except the code and 20k_50k tables
-# (not on the WFS, no record). Ids are stored as doubles in the geodatabase: column_types casts them as fwapg
-# cache.sh does (integer: int32, bigint: int64; the 20k_50k ids likewise)
+# (not on the WFS, no record).
+# Note that ids are stored as doubles in the geodatabase: column_types casts them to
+# integers
 
 ["whse_basemapping.fwa_assessment_watersheds_poly"]
 schedule = "monthly"
@@ -412,7 +391,7 @@ catalogue = "whse_basemapping.fwa_watersheds_poly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/FWA_Public/FWA_WATERSHEDS_POLY.zip"
 partition_tables = "[A-Z]{4}"
 primary_key = "watershed_feature_id"
-# as cache.sh: COTR alone has an extra column, LWSC_ASSIGNED
+# COTR has an extra column (LWSC_ASSIGNED), so common columns to retain are listed here
 columns = [
   "watershed_feature_id", "watershed_group_id", "watershed_type", "gnis_id_1", "gnis_name_1",
   "gnis_id_2", "gnis_name_2", "gnis_id_3", "gnis_name_3", "waterbody_id", "waterbody_key",
@@ -424,31 +403,34 @@ columns = [
 ]
 column_types = { watershed_feature_id = "int32", watershed_group_id = "int32" }
 
-# ParcelMap BC parcel fabric. Also on the WFS, but the file is much quicker to download
-# (348 MB zip, 2,503,727 polygons on 2026-12-03). The schema matches the WFS table's, so
-# the BCGW name is used. The source is updated weekly. Tested locally 2026-12-03: 273 MB
-# file; initial load 1 minute, peak memory 4.9 GB; compare 1.5 minutes, peak memory
-# 13.4 GB
+# ParcelMap BC parcel fabric
+# A file is available, so that source is used instead of the WFS; its schema matches the
+# WFS table's.
+# No stable primary key is available, so PID is used to track changes. PID is null for
+# over 200k parcels (mostly Interest, Building Strata footprints and Road parcels), and
+# 95 PIDs are on more than one record (mostly Building Strata), so duplicates are
+# allowed: changes to parcels without a PID aren't tracked.
 ["whse_cadastre.pmbc_parcel_fabric_poly_svw"]
 schedule = "weekly"
 catalogue = "whse_cadastre.pmbc_parcel_fabric_poly_svw"
 source = "https://pub.data.gov.bc.ca/datasets/4cf233c2-f020-4f7a-9b87-1923252fbc24/pmbc_parcel_fabric_poly_svw.zip"
-primary_key = "parcel_fabric_poly_id"
+exclude_columns = ["parcel_fabric_poly_id"]
+allow_duplicates = true
+hash_columns = ["pid"]
 
 # Vegetation Resources Inventory, rank 1 layer. Too large for the WFS: the file is a
 # 4.2 GB zip (VEG_COMP_LYR_R1_POLY_2025.gdb.zip, published 2026-05-20), named for its
 # year. The schema matches the BCGW's, so the BCGW name is used.
-# Refreshed by hand, yearly. The majority of records change each year, so the diff
-# isn't worth its memory: load the new year as an initial load instead.
+# Refreshed by hand, yearly. The majority of records change each year, so changes are
+# not tracked. Load the new year as an initial load instead.
 #   1. update source to the new year's file
 #   2. delete the table's files from the mirror, all under the prefix
 #      <dest>/whse_forest_vegetation.veg_comp_lyr_r1_poly/:
 #      whse_forest_vegetation.veg_comp_lyr_r1_poly.parquet, changes.parquet and
 #      changes.json
 #   3. run with --tables whse_forest_vegetation.veg_comp_lyr_r1_poly
-# Tested locally 2026-12-04: 3.2 GB file; initial load 14 minutes, peak memory 23.7 GB
-# (on a 27 GB machine: DuckDB's default limit is 80% of RAM). Running locally may be
-# preferred: running in the workflow (a GitHub runner has 16 GB) has not been tested
+# Since scheduled loads are not required, running locally is generally advised (rather
+# than in GitHub Actions)
 ["whse_forest_vegetation.veg_comp_lyr_r1_poly"]
 schedule = "manual"
 catalogue = "whse_forest_vegetation.veg_comp_lyr_r1_poly"
@@ -456,9 +438,7 @@ source = "https://pub.data.gov.bc.ca/datasets/02dba161-fdb7-48ae-a4bb-bd6ef017c3
 primary_key = "feature_id"
 
 # Digital Road Atlas: the public portion of the password protected distribution
-# (as smnorris/bcfishpass jobs/replicate_dra). Its schema differs from the BCGW's
-# WHSE_BASEMAPPING.TRANSPORT_LINE (which isn't on the WFS), so the tables are
-# named after the file: provisional names, to be confirmed
+# Schema differs from the BCGW's copy so the tables are named after the file
 ["transport_line"]
 schedule = "weekly"
 source = "https://nrs.objectstore.gov.bc.ca/itqlyp/GBA/PROVINCE/transport_line.gdb.zip"
