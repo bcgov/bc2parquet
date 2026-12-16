@@ -118,7 +118,7 @@ columns by 158 rows from the origin of the province's
 (159587.5, 173787.5), so they align with the Hectares BC 100 m grid. Join on `tile` to
 map `changed_tiles`. A tile's id is its lower-left corner in 100 m cells from that
 origin, `row * 100000 + column`, so it doesn't depend on the tile size.
-The grid changes only with a new layout version; `replicate.py --tiles` writes it.
+The grid changes only with a new layout version; `tiles.py` writes it.
 
 ## Finding changed records
 

@@ -20,6 +20,7 @@ import pytest
 from shapely.geometry import LineString, Point
 
 import replicate
+import tiles
 
 pytest.importorskip("fit_changedetector")
 
@@ -649,25 +650,25 @@ def test_change_log_tiles_outside_grid(dest, download):
 
 
 def test_tile_grid(dest, download):
-    # a run doesn't write the grid: publish_tiles does, once per layout version
+    # a run doesn't write the grid: tiles.py does, once per layout version
     download.data = {TABLE: gdf([1], ["a"], geoms=[in_tile(100, 50)])}
     run(dest, download, tables=[TABLE])
     assert not dest.exists("tiles.parquet")
-    assert replicate.publish_tiles(dest) is True
-    assert replicate.publish_tiles(dest) is False  # unchanged: not written again
+    assert tiles.publish(dest) is True
+    assert tiles.publish(dest) is False  # unchanged: not written again
     # a tile's id is its lower-left corner in 100 m cells from the origin,
     # row * 100000 + column
-    tiles = gpd.read_parquet(io.BytesIO(dest.read_bytes("tiles.parquet")))
-    assert tiles.crs.to_epsg() == 3005
-    assert len(tiles) == 175 * 158
-    assert tiles.tile.is_monotonic_increasing
-    by_id = tiles.set_index("tile").geometry
+    grid = gpd.read_parquet(io.BytesIO(dest.read_bytes("tiles.parquet")))
+    assert grid.crs.to_epsg() == 3005
+    assert len(grid) == 175 * 158
+    assert grid.tile.is_monotonic_increasing
+    by_id = grid.set_index("tile").geometry
     assert by_id[0].bounds == (159587.5, 173787.5, 169587.5, 183787.5)
     assert by_id[500_010_000].contains(in_tile(100, 50))  # row 5000, column 10000
     for tile, geometry in by_id.items():
         x, y = 159587.5 + (tile % 100_000) * 100, 173787.5 + (tile // 100_000) * 100
         assert geometry.bounds[:2] == (x, y)
-    assert tiles.total_bounds.tolist() == [159587.5, 173787.5, 1909587.5, 1753787.5]
+    assert grid.total_bounds.tolist() == [159587.5, 173787.5, 1909587.5, 1753787.5]
 
 
 def test_change_log_tiles_no_geometry(dest, download):
@@ -1265,7 +1266,7 @@ def test_schemas_published(dest, download):
         replicate.LAYOUT_PATH,
         replicate.MANIFEST_SCHEMA_PATH,
         replicate.CHANGES_SCHEMA_PATH,
-        replicate.TILES_SPEC_PATH,
+        tiles.SPEC_PATH,
     ):
         assert dest.read_bytes(*replicate.SCHEMA_DIR, path.name) == path.read_bytes()
 

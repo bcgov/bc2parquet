@@ -65,7 +65,6 @@ See [Finding changed records](docs/files.md#finding-changed-records) to query th
 | `-v` | debug logging |
 | `--validate` | check `replication.toml` instead of replicating (see [Validating](#validating)) |
 | `--manifest` | with `--validate`: the mirror's `manifest.json` (URL or path), to read only the file sources that changed since they were replicated |
-| `--tiles` | write `tiles.parquet`, the tile grid change logs count changes in, instead of replicating. Run it once per layout version (the grid changes only with one) |
 
 Example destinations:
 
@@ -76,6 +75,11 @@ Credentials and endpoints come from the service's standard environment variables
 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_ENDPOINT_URL` for S3.
 
 Exit codes: `0` every due table was checked, `1` one or more tables failed.
+
+`tiles.parquet`, the grid of tiles the change logs count changes in, isn't written by
+runs. Write it once per layout version (the grid changes only with one):
+
+    uv run python tiles.py --dest DEST
 
 `.github/workflows/replicate.yml` runs the script daily.
 

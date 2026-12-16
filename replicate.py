@@ -52,7 +52,6 @@ import hashlib
 import io
 import json
 import logging
-import math
 import os
 import re
 import subprocess
@@ -67,17 +66,14 @@ from zoneinfo import ZoneInfo
 
 import bcdata
 import duckdb
-import geoarrow.pyarrow as ga
 import geopandas
-import numpy
 import pandas
 import pyarrow
 import pyarrow.parquet as pq
-import pyproj
-import shapely
 from bcdata.parquet import ZSTD_LEVEL, DownloadCheckError
 
 import filesource
+import tiles
 
 try:
     import obstore
@@ -948,45 +944,21 @@ def _key_list(values):
     return [v.item() if hasattr(v, "item") else v for v in sorted(values)]
 
 
-def tile_indexes(geometries):
-    """The tiles (TILE_SIZE squares from TILE_ORIGIN) each geometry intersects: a set
-    of (column, row) for each, empty for a missing or empty geometry. A geometry on a
-    tile edge is in the tile above or to the right of it"""
-    x0, y0 = TILE_ORIGIN
-    result = []
-    for geometry, (xmin, ymin, xmax, ymax) in zip(geometries, shapely.bounds(geometries)):
-        if math.isnan(xmin):
-            result.append(set())
-            continue
-        c0, r0 = math.floor((xmin - x0) / TILE_SIZE), math.floor((ymin - y0) / TILE_SIZE)
-        c1 = max(c0, math.ceil((xmax - x0) / TILE_SIZE) - 1)
-        r1 = max(r0, math.ceil((ymax - y0) / TILE_SIZE) - 1)
-        tiles = [(c, r) for c in range(c0, c1 + 1) for r in range(r0, r1 + 1)]
-        if len(tiles) > 1:
-            # the tiles the geometry touches, not every tile its bounding box covers
-            xs = numpy.array([x0 + c * TILE_SIZE for c, _ in tiles])
-            ys = numpy.array([y0 + r * TILE_SIZE for _, r in tiles])
-            boxes = shapely.box(xs, ys, xs + TILE_SIZE, ys + TILE_SIZE)
-            tiles = [t for t, hit in zip(tiles, shapely.intersects(geometry, boxes)) if hit]
-        result.append(set(tiles))
-    return result
-
-
 def _tiles_by_key(df, key, keys):
     """{key: set of tile indexes} of the records of df with the given keys. Each key
     must be on one record of df (callers pass the first record per key)"""
     rows = df[df[key].isin(keys)]
     geometry = rows.geometry
-    if geometry.crs is not None and geometry.crs != TILE_CRS:
-        geometry = geometry.to_crs(TILE_CRS)
-    return dict(zip(rows[key], tile_indexes(geometry.to_numpy())))
+    if geometry.crs is not None and geometry.crs != tiles.CRS:
+        geometry = geometry.to_crs(tiles.CRS)
+    return dict(zip(rows[key], tiles.indexes(geometry.to_numpy())))
 
 
 def diff_files(path_a, path_b, keys):
     """Diff two mirror files, returning a summary dict: the change log's counts and
     keys columns, plus "tiles" (not a change log column): the number of changed records
     in each tile, {(column, row): Counter({change: count})}, or None for a table without
-    geometry. log_change turns "tiles" into changed_tiles (see tile_column). keys is
+    geometry. log_change turns "tiles" into changed_tiles (see tiles.changed_tiles). keys is
     the table's KeyConfig.
 
     With allow_duplicates, records sharing a generated key with an earlier record in
@@ -1122,7 +1094,7 @@ def change_log_schema(key_type):
             # where the changed records are: the number inserted, deleted and updated
             # in each tile (see schema/v0/tiles.json) they touch. Null when no changed record has
             # a geometry
-            ("changed_tiles", list_of(TILE_TYPE)),
+            ("changed_tiles", list_of(tiles.TYPE)),
             ("duplicate_keys_previous", keys),  # allow_duplicates only
             ("duplicate_keys_current", keys),
             ("columns_added", strings),
@@ -1178,89 +1150,6 @@ KEY_LIST_COLUMNS = (
     "duplicate_keys_previous",
     "duplicate_keys_current",
 )
-
-
-# Change logs count changed records in tiles, the grid schema/v0/tiles.json specifies:
-# TILE_SIZE squares in TILE_CRS from TILE_ORIGIN, the common raster cell origin of the
-# province's raster standard (2008), so they line up with the Hectares BC 100 m grid and
-# the provincial hectare rasters (eg castor, FAIB). The grid is TILE_COLUMNS by
-# TILE_ROWS tiles, covering both the Hectares BC extent (to 1,881,187.5, 1,748,187.5)
-# and bcdata.parquet.BC_BOUNDS (to 1,900,000, 1,750,000). A tile's id is its lower-left
-# corner in TILE_CELL (Hectares BC) cells from the origin: row * TILE_ID_ROW + column, so
-# ids don't depend on the tile size or the grid's extent. Readers needn't decode them:
-# TILES, in the mirror's root, holds each tile's id and polygon. It's written once per
-# layout version (publish_tiles, --tiles), not by run()
-TILES_SPEC_PATH = SCHEMA_PATH / "tiles.json"
-_tiles_spec = json.loads(TILES_SPEC_PATH.read_text())
-TILE_SIZE = _tiles_spec["size"]
-TILE_ORIGIN = tuple(_tiles_spec["origin"])
-TILE_COLUMNS = _tiles_spec["columns"]
-TILE_ROWS = _tiles_spec["rows"]
-TILE_CELL = _tiles_spec["id"]["cell_size"]
-TILE_ID_ROW = _tiles_spec["id"]["row_multiplier"]
-TILE_CRS = _tiles_spec["crs"]
-TILES = "tiles.parquet"
-CHANGE_KINDS = ("inserted", "deleted", "updated")
-TILE_TYPE = pyarrow.struct(
-    [("tile", pyarrow.int64())] + [(c, pyarrow.int64()) for c in CHANGE_KINDS]
-)
-
-
-def tile_id(column, row):
-    """The id of the tile at (column, row) of the grid, or None outside it: its
-    lower-left corner in 100 m cells from TILE_ORIGIN, row * TILE_ID_ROW + column"""
-    if 0 <= column < TILE_COLUMNS and 0 <= row < TILE_ROWS:
-        cells = TILE_SIZE // TILE_CELL
-        return row * cells * TILE_ID_ROW + column * cells
-    return None
-
-
-def tile_column(tiles):
-    """changed_tiles of a change log row, from the "tiles" a diff returned
-    ({(column, row): {change: count}}, or None for a table without geometry): each
-    tile's id and counts, in id order. None when no tile has changes. Tiles outside
-    the grid are left out, with a warning"""
-    if not tiles:
-        return None
-    by_id = {tile_id(c, r): counts for (c, r), counts in tiles.items()}
-    outside = by_id.pop(None, None) is not None
-    if outside:
-        log.warning("changed records outside the tile grid are not counted in changed_tiles")
-    return [
-        {"tile": t, **{k: by_id[t].get(k, 0) for k in CHANGE_KINDS}} for t in sorted(by_id)
-    ] or None
-
-
-def publish_tiles(dest):
-    """Write TILES, the tile grid, to dest, unless it already holds it. Not part of a
-    run: the grid changes only with a new layout version (see schema/v0/tiles.json).
-    Returns whether it wrote"""
-    return dest.put_if_changed(tile_grid(), TILES)
-
-
-def tile_grid():
-    """The tile grid as GeoParquet bytes: each tile's id ("tile") and polygon
-    ("geometry", EPSG:3005), in id order"""
-    rows, columns = numpy.divmod(numpy.arange(TILE_COLUMNS * TILE_ROWS), TILE_COLUMNS)
-    ids = numpy.array([tile_id(c, r) for c, r in zip(columns, rows)], dtype=numpy.int64)
-    x0, y0 = TILE_ORIGIN
-    xs = x0 + columns * TILE_SIZE
-    ys = y0 + rows * TILE_SIZE
-    boxes = shapely.box(xs, ys, xs + TILE_SIZE, ys + TILE_SIZE)
-    crs_json = pyproj.CRS.from_user_input(TILE_CRS).to_json_dict()
-    bbox = (x0, y0, x0 + TILE_COLUMNS * TILE_SIZE, y0 + TILE_ROWS * TILE_SIZE)
-    geo = filesource._geo_metadata(crs_json, ["Polygon"], bbox)
-    geometry_type = ga.wkb().with_crs(json.dumps(crs_json))
-    schema = pyarrow.schema(
-        [("tile", pyarrow.int64()), ("geometry", geometry_type)],
-        metadata={"geo": json.dumps(geo)},
-    )
-    table = pyarrow.table(
-        [ids, geometry_type.wrap_array(pyarrow.array(shapely.to_wkb(boxes)))], schema=schema
-    )
-    buffer = io.BytesIO()
-    pq.write_table(table, buffer, **PARQUET_COMPRESSION)
-    return buffer.getvalue()
 
 
 def _keys_as_strings(log_table):
@@ -1744,7 +1633,7 @@ def log_change(dest, table, tmpdir, change_log, row, key_type, partitions=None):
     """
     log_local = os.path.join(tmpdir, "change_log.parquet")
     row = dict(row)  # the diff's "tiles" becomes changed_tiles
-    row["changed_tiles"] = tile_column(row.pop("tiles", None))
+    row["changed_tiles"] = tiles.changed_tiles(row.pop("tiles", None))
     schema = change_log_schema(key_type)
     log_table = append_change_log(change_log, row, schema, log_local, partitions)
     dest.upload(log_local, *change_log_parts(table))
@@ -2378,12 +2267,6 @@ def main():
         help="with --validate: the mirror's manifest.json (URL or path), to read only "
         "the file sources that changed since they were replicated",
     )
-    parser.add_argument(
-        "--tiles",
-        action="store_true",
-        help=f"write {TILES}, the tile grid change logs count changes in, instead of "
-        "replicating (once per layout version)",
-    )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(
@@ -2394,10 +2277,6 @@ def main():
         return
     if not args.dest:
         parser.error(f"no destination: use --dest or set ${DEST_ENV}")
-    if args.tiles:
-        written = publish_tiles(Destination(args.dest))
-        log.info(f"{TILES} {'written' if written else 'unchanged'}")
-        return
     config = load_config()
     tables = [t.strip().lower() for t in args.tables.split(",")] if args.tables else None
     failures = run(Destination(args.dest), config, tables=tables, force=args.force)
