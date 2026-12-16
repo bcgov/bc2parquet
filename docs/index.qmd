@@ -457,11 +457,12 @@ show the changed records over them:
 
 #### Python
 
-`plot()` needs matplotlib, and the basemap comes from contextily (`pip install contextily
+`plot()` needs matplotlib, and the outlines of BC and its neighbours come from the
+[BC Data Catalogue](https://catalogue.data.gov.bc.ca) with bcdata (`pip install bcdata
 matplotlib`).
 
 ```{python}
-import contextily
+import bcdata
 import matplotlib.pyplot as plt
 import shapely
 
@@ -485,9 +486,18 @@ xmin, ymin, xmax, ymax = tiles.total_bounds
 xmin, ymin, xmax, ymax = xmin - 50000, ymin - 50000, xmax + 50000, ymax + 50000
 
 # a figure of the map's shape, the map filling it, the colour bar in its top right corner
-fig = plt.figure(figsize=(8, 8 * (ymax - ymin) / (xmax - xmin)))
+# BC and its neighbours; the figure's background is the water
+political = bcdata.get_data(
+    "WHSE_BASEMAPPING.DBM_BC_7H_MIL_POLITICAL_POLY", as_gdf=True, lowercase=True
+)
+land = political[political.status.isin(["Province", "State", "Territory"])]
+bc = land.english_name == "British Columbia"
+
+fig = plt.figure(figsize=(8, 8 * (ymax - ymin) / (xmax - xmin)), facecolor="#dfe6ec")
 ax = fig.add_axes((0, 0, 1, 1))
 cax = ax.inset_axes((0.87, 0.6, 0.03, 0.35))
+land[~bc].plot(ax=ax, color="#e3e3e3", edgecolor="#9e9e9e", linewidth=0.3)
+land[bc].plot(ax=ax, color="#f7f7f7", edgecolor="#9e9e9e", linewidth=0.3)
 tiles.plot(
     ax=ax,
     cax=cax,
@@ -501,15 +511,14 @@ tiles.plot(
 cax.set_title("changes")
 changed.boundary.plot(ax=ax, color="black", linewidth=0.3)
 ax.set(xlim=(xmin, xmax), ylim=(ymin, ymax))
-contextily.add_basemap(ax, crs=tiles.crs, source=contextily.providers.Esri.WorldGrayCanvas, zoom=6)
 ax.set_axis_off()
 ```
 
 #### R
 
-`tidyr` unnests the tiles, and the map is drawn with `ggplot2`, on a basemap from
-`maptiles` drawn with `tidyterra`
-(`install.packages(c("ggplot2", "maptiles", "tidyr", "tidyterra"))`).
+`tidyr` unnests the tiles, `ggplot2` draws the map, and the outlines of BC and its
+neighbours come from the [BC Data Catalogue](https://catalogue.data.gov.bc.ca) with
+`bcdata` (`install.packages(c("bcdata", "ggplot2", "tidyr"))`).
 
 ```{r}
 #| fig-width: 8
@@ -533,12 +542,24 @@ tiles <- parquet_tbl(changes) |>
 library(ggplot2)
 
 # the changed tiles' extent, with a 50 km margin
-extent <- sf::st_as_sfc(sf::st_bbox(tiles)) |> sf::st_buffer(50000, joinStyle = "MITRE")
-basemap <- maptiles::get_tiles(extent, provider = "Esri.WorldGrayCanvas", zoom = 6, crop = TRUE)
-bounds <- sf::st_bbox(extent)
+bounds <- sf::st_as_sfc(sf::st_bbox(tiles)) |>
+  sf::st_buffer(50000, joinStyle = "MITRE") |>
+  sf::st_bbox()
+
+# BC and its neighbours; the panel's background is the water
+land <- bcdata::bcdc_query_geodata("WHSE_BASEMAPPING.DBM_BC_7H_MIL_POLITICAL_POLY") |>
+  collect() |>
+  filter(STATUS %in% c("Province", "State", "Territory"))
 
 ggplot() +
-  tidyterra::geom_spatraster_rgb(data = basemap) +
+  geom_sf(
+    data = filter(land, ENGLISH_NAME != "British Columbia"),
+    fill = "#e3e3e3", colour = "#9e9e9e", linewidth = 0.1
+  ) +
+  geom_sf(
+    data = filter(land, ENGLISH_NAME == "British Columbia"),
+    fill = "#f7f7f7", colour = "#9e9e9e", linewidth = 0.1
+  ) +
   geom_sf(data = tiles, aes(fill = changes), colour = "#404040", linewidth = 0.1, alpha = 0.8) +
   geom_sf(data = changed, fill = NA, colour = "black", linewidth = 0.3) +
   scale_fill_distiller(palette = "YlOrRd", direction = 1) +
@@ -546,8 +567,8 @@ ggplot() +
     crs = 3005, xlim = bounds[c("xmin", "xmax")], ylim = bounds[c("ymin", "ymax")],
     expand = FALSE
   ) +
-  labs(caption = maptiles::get_credit("Esri.WorldGrayCanvas")) +
-  theme_void()
+  theme_void() +
+  theme(panel.background = element_rect(fill = "#dfe6ec", colour = NA))
 ```
 
 #### SQL
