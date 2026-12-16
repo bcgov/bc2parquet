@@ -478,7 +478,12 @@ tiles = geopandas.GeoDataFrame(
 )
 tiles["changes"] = tiles.inserted + tiles.deleted + tiles.updated
 
-m = tiles.explore(column="changes", cmap="YlOrRd", style_kwds={"fillOpacity": 0.5})
+m = tiles.explore(
+    column="changes",
+    cmap="YlOrRd",
+    style_kwds={"fillOpacity": 0.5},
+    tiles="Esri.WorldGrayCanvas",
+)
 changed.explore(m=m, color="black")
 ```
 
@@ -507,7 +512,7 @@ tiles <- parquet_tbl(changes) |>
 mapview::mapview(
   tiles,
   zcol = "changes", col.regions = hcl.colors(9, "YlOrRd", rev = TRUE), alpha.regions = 0.5,
-  layer.name = "changes", map.types = "OpenStreetMap"
+  layer.name = "changes", map.types = "Esri.WorldGrayCanvas"
 ) +
   mapview::mapview(changed, col.regions = "black", layer.name = "changed records")
 ```
