@@ -446,11 +446,12 @@ WHERE tenure_number_id IN (
 The records above are where the inserted and updated records are now. Deleted records
 aren't in the table any more, and an updated record may have moved, so the log also
 says where the changes were: `changed_tiles` lists, for each check, the 10 km tiles
-(EPSG:3005) that changed records touch, with the number of records inserted, deleted and
-updated in each. A deleted record is counted where it was, an updated record both where
-it was and where it is.
+that changed records touch, by id (`tile`), with the number of records inserted, deleted
+and updated in each. A deleted record is counted where it was, an updated record both
+where it was and where it is. The mirror's `tiles.parquet` holds each tile's square
+(EPSG:3005), by the same id.
 
-To map them, make each tile a polygon, add up each tile's changes since the date, and
+To map them, add up each tile's changes since the date, join them to their squares, and
 show the changed records over them:
 
 ::: {.panel-tabset group="language"}
@@ -464,22 +465,22 @@ matplotlib`).
 ```{python}
 import bcdata
 import matplotlib.pyplot as plt
-import shapely
 
 log = pandas.read_parquet(changes, columns=["checked", "changed_tiles"])
 since = log[log.checked >= pandas.Timestamp("2026-12-01", tz="UTC")]
 
-tiles = (
+# each tile's changes since the date
+counts = (
     pandas.DataFrame(since.changed_tiles.dropna().explode().tolist())
-    .groupby(["xmin", "ymin", "xmax", "ymax"], as_index=False)[["inserted", "deleted", "updated"]]
+    .groupby("tile", as_index=False)[["inserted", "deleted", "updated"]]
     .sum()
 )
-tiles = geopandas.GeoDataFrame(
-    tiles[["inserted", "deleted", "updated"]],
-    geometry=shapely.box(tiles.xmin, tiles.ymin, tiles.xmax, tiles.ymax),
-    crs=3005,
-)
-tiles["changes"] = tiles.inserted + tiles.deleted + tiles.updated
+counts["changes"] = counts.inserted + counts.deleted + counts.updated
+
+# their squares
+tiles = geopandas.read_parquet(
+    f"{MIRROR}/tiles.parquet", filters=[("tile", "in", counts.tile.tolist())]
+).merge(counts, on="tile")
 
 # the changed tiles' extent, with a 50 km margin
 xmin, ymin, xmax, ymax = tiles.total_bounds
@@ -523,21 +524,20 @@ neighbours come from the [BC Data Catalogue](https://catalogue.data.gov.bc.ca) w
 ```{r}
 #| fig-width: 8
 #| fig-height: 8
-tiles <- parquet_tbl(changes) |>
+# each tile's changes since the date
+counts <- parquet_tbl(changes) |>
   filter(`checked` >= "2026-12-01") |>
   select(changed_tiles) |>
   collect() |>
   tidyr::unnest(changed_tiles) |>
-  summarise(across(c(inserted, deleted, updated), sum), .by = c(xmin, ymin, xmax, ymax)) |>
-  mutate(
-    changes = inserted + deleted + updated,
-    geometry = sprintf(
-      "POLYGON((%f %f, %f %f, %f %f, %f %f, %f %f))",
-      xmin, ymin, xmax, ymin, xmax, ymax, xmin, ymax, xmin, ymin
-    )
-  ) |>
-  select(inserted, deleted, updated, changes, geometry) |>
-  sf::st_as_sf(wkt = "geometry", crs = 3005)
+  summarise(across(c(inserted, deleted, updated), sum), .by = tile) |>
+  mutate(changes = inserted + deleted + updated)
+
+# their squares
+tiles <- parquet_tbl(sprintf("%s/tiles.parquet", mirror)) |>
+  filter(tile %in% !!counts$tile) |>
+  collect_parquet() |>
+  inner_join(counts, by = "tile")
 
 library(ggplot2)
 
@@ -580,18 +580,23 @@ INSTALL spatial;
 LOAD spatial;
 SET geometry_always_xy = true;
 COPY (
-    -- sums as BIGINT: GDAL can't write DuckDB's 128-bit sums
-    SELECT ST_MakeEnvelope(t.xmin, t.ymin, t.xmax, t.ymax) AS geometry,
-           sum(t.inserted)::BIGINT AS inserted,
-           sum(t.deleted)::BIGINT AS deleted,
-           sum(t.updated)::BIGINT AS updated,
-           sum(t.inserted + t.deleted + t.updated)::BIGINT AS changes
+    SELECT tile, geometry, inserted, deleted, updated, inserted + deleted + updated AS changes
     FROM (
-        SELECT unnest(changed_tiles) AS t
-        FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet'
-        WHERE checked >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
+        -- each tile's changes since the date, as BIGINT: GDAL can't write DuckDB's
+        -- 128-bit sums
+        SELECT t.tile,
+               sum(t.inserted)::BIGINT AS inserted,
+               sum(t.deleted)::BIGINT AS deleted,
+               sum(t.updated)::BIGINT AS updated
+        FROM (
+            SELECT unnest(changed_tiles) AS t
+            FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet'
+            WHERE checked >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
+        )
+        GROUP BY t.tile
     )
-    GROUP BY t.xmin, t.ymin, t.xmax, t.ymax
+    -- their squares
+    JOIN 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/tiles.parquet' USING (tile)
 ) TO 'changed_tiles.gpkg' (FORMAT GDAL, DRIVER 'GPKG', SRS 'EPSG:3005');
 ```
 
