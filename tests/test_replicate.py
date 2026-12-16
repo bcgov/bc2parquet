@@ -570,12 +570,8 @@ def test_modified_geometry_is_update(dest, download):
 
 
 def tile(column, row, inserted=0, deleted=0, updated=0):
-    x, y = 159587.5 + column * 10_000, 173787.5 + row * 10_000
     return {
-        "xmin": x,
-        "ymin": y,
-        "xmax": x + 10_000,
-        "ymax": y + 10_000,
+        "tile": row * 175 + column,
         "inserted": inserted,
         "deleted": deleted,
         "updated": updated,
@@ -628,16 +624,42 @@ def test_change_log_tiles(dest, download):
         [3],
         [1, 2, 5],
     )
+    # in id order: row by row
     assert row["changed_tiles"] == [
         tile(100, 50, inserted=1, deleted=1, updated=3),
-        tile(100, 51, inserted=1),
         tile(101, 50, inserted=1, updated=1),
-        tile(101, 51, inserted=1),
         tile(102, 50, inserted=1),
+        tile(100, 51, inserted=1),
+        tile(101, 51, inserted=1),
     ]
     # changes.json leaves them out, as the keys
     last = dest.read_json(TABLE, "changes.json")["changes"][-1]
     assert "changed_tiles" not in last
+
+
+def test_change_log_tiles_outside_grid(dest, download):
+    # a changed record outside the grid isn't counted: it has no tile id
+    download.data = {TABLE: gdf([1], ["a"], geoms=[in_tile(100, 50)])}
+    run(dest, download, tables=[TABLE])
+    download.data[TABLE] = gdf([1, 2], ["a", "b"], geoms=[in_tile(100, 50), in_tile(175, 50)])
+    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
+    row = changes(dest, TABLE)[-1]
+    assert row["inserted_keys"] == [2]
+    assert row["changed_tiles"] is None
+
+
+def test_tile_grid(dest, download):
+    # each run writes the grid: a tile's id is row * 175 + column from the origin
+    download.data = {TABLE: gdf([1], ["a"], geoms=[in_tile(100, 50)])}
+    run(dest, download, tables=[TABLE])
+    tiles = gpd.read_parquet(io.BytesIO(dest.read_bytes("tiles.parquet")))
+    assert tiles.crs.to_epsg() == 3005
+    assert len(tiles) == 175 * 158
+    assert tiles.tile.tolist() == list(range(175 * 158))
+    by_id = tiles.set_index("tile").geometry
+    assert by_id[0].bounds == (159587.5, 173787.5, 169587.5, 183787.5)
+    assert by_id[50 * 175 + 100].contains(in_tile(100, 50))
+    assert tiles.total_bounds.tolist() == [159587.5, 173787.5, 1909587.5, 1753787.5]
 
 
 def test_change_log_tiles_no_geometry(dest, download):

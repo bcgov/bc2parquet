@@ -845,16 +845,9 @@ def test_partitioned_changes(tmp_path, dest):
     assert (row["inserted"], row["deleted"], row["updated"]) == (2, 2, 1)
 
     # tile counts are summed across partitions (the lakes are all in one tile)
+    # the tile from (999587.5, 993787.5): column 84, row 82
     assert row["changed_tiles"] == [
-        {
-            "xmin": 999587.5,
-            "ymin": 993787.5,
-            "xmax": 1009587.5,
-            "ymax": 1003787.5,
-            "inserted": 2,
-            "deleted": 2,
-            "updated": 1,
-        }
+        {"tile": 82 * 175 + 84, "inserted": 2, "deleted": 2, "updated": 1}
     ]
     # 1 in AAAA, and BBBB's (not diffed)
     assert row["unchanged"] == 2

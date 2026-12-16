@@ -108,6 +108,15 @@ with its Arrow type (`x-arrow-type`). The first columns say when:
 The change log without the key lists and `changed_tiles`, as JSON, also described by
 [`schema/v0/changes.schema.json`](../schema/v0/changes.schema.json).
 
+## `tiles.parquet`
+
+In the mirror's root: the 10 km tiles the change logs count changed records in
+(`changed_tiles`), as GeoParquet: each tile's id (`tile`) and square (`geometry`,
+EPSG:3005). The tiles are 175 columns by 158 rows from the origin of the province's
+[raster standard](https://www2.gov.bc.ca/assets/gov/environment/natural-resource-stewardship/nr-laws-policy/risc/raster_standard.pdf)
+(159587.5, 173787.5), so they align with the Hectares BC 100 m grid. A tile's id counts
+from the origin, row by row: `row * 175 + column`, from 0.
+
 ## Finding changed records
 
 With DuckDB, in a table's folder (a URL works in place of each file name).
@@ -144,14 +153,18 @@ WHERE stream_crossing_id IN (
 );
 ```
 
-Where records changed, as the number of changes in each tile over the whole log:
+Where records changed, as the number of changes in each tile over the whole log, with
+the tiles' squares from `tiles.parquet`:
 
 ```sql
-INSTALL spatial; LOAD spatial;
-SELECT ST_MakeEnvelope(t.xmin, t.ymin, t.xmax, t.ymax) AS tile,
-       sum(t.inserted) AS inserted, sum(t.deleted) AS deleted, sum(t.updated) AS updated
-FROM (SELECT unnest(changed_tiles) AS t FROM 'changes.parquet')
-GROUP BY ALL;
+SELECT tile, tiles.geometry, inserted, deleted, updated
+FROM (
+    SELECT t.tile, sum(t.inserted) AS inserted, sum(t.deleted) AS deleted,
+           sum(t.updated) AS updated
+    FROM (SELECT unnest(changed_tiles) AS t FROM 'changes.parquet')
+    GROUP BY t.tile
+)
+JOIN '../tiles.parquet' AS tiles USING (tile);
 ```
 
 For a generated key of attribute columns (`_bcdata_key`), match with DuckDB's
@@ -166,5 +179,6 @@ WHERE json_array(forest_file_id, map_block_id, amendment_id, ml_type_code, life_
 
 - Deleted records aren't in the target file: only their keys are logged, and the tiles
   they were in counted (`changed_tiles`).
+- A changed record outside the tile grid isn't counted in `changed_tiles`.
 - Hashed keys (`_bcdata_hash_key`) can't be looked up in the target file.
 - Check `rekeyed` before comparing keys across changes.

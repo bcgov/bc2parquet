@@ -67,11 +67,13 @@ from zoneinfo import ZoneInfo
 
 import bcdata
 import duckdb
+import geoarrow.pyarrow as ga
 import geopandas
 import numpy
 import pandas
 import pyarrow
 import pyarrow.parquet as pq
+import pyproj
 import shapely
 from bcdata.parquet import ZSTD_LEVEL, DownloadCheckError
 
@@ -1167,37 +1169,71 @@ KEY_LIST_COLUMNS = (
 )
 
 
-# Change logs count changed records in tiles: TILE_SIZE squares in TILE_CRS, aligned
-# to the Hectares BC 100 m grid (cell edges at ...87.5 m; TILE_ORIGIN is the lower-left
-# corner of its extent), so they line up with the provincial hectare rasters (eg
-# castor, FAIB). Each tile is recorded by its bounds, so readers needn't know these
+# Change logs count changed records in tiles: TILE_SIZE squares in TILE_CRS, from
+# TILE_ORIGIN, the common raster cell origin of the province's raster standard (2008),
+# so they line up with the Hectares BC 100 m grid and the provincial hectare rasters
+# (eg castor, FAIB). The grid is TILE_COLUMNS by TILE_ROWS tiles, covering both the
+# Hectares BC extent (to 1,881,187.5, 1,748,187.5) and bcdata.parquet.BC_BOUNDS (to
+# 1,900,000, 1,750,000). A tile's id counts from the origin, row by row: row *
+# TILE_COLUMNS + column, from 0. TILES, in the mirror's root, holds each tile's id
+# and polygon
 TILE_SIZE = 10_000
 TILE_ORIGIN = (159587.5, 173787.5)
+TILE_COLUMNS = 175
+TILE_ROWS = 158
 TILE_CRS = "EPSG:3005"
+TILES = "tiles.parquet"
 CHANGE_KINDS = ("inserted", "deleted", "updated")
 TILE_TYPE = pyarrow.struct(
-    [(n, pyarrow.float64()) for n in ("xmin", "ymin", "xmax", "ymax")]
-    + [(c, pyarrow.int64()) for c in CHANGE_KINDS]
+    [("tile", pyarrow.int32())] + [(c, pyarrow.int64()) for c in CHANGE_KINDS]
 )
+
+
+def tile_id(column, row):
+    """The id of the tile at (column, row) from TILE_ORIGIN, or None outside the grid"""
+    if 0 <= column < TILE_COLUMNS and 0 <= row < TILE_ROWS:
+        return row * TILE_COLUMNS + column
+    return None
 
 
 def tile_column(tiles):
     """changed_tiles of a change log row, from the "tiles" a diff returned
-    ({(column, row): {change: count}}, or None for a table without geometry): a tile's
-    bounds and counts, in column then row order. None when no tile has changes"""
+    ({(column, row): {change: count}}, or None for a table without geometry): each
+    tile's id and counts, in id order. None when no tile has changes. Tiles outside
+    the grid are left out, with a warning"""
     if not tiles:
         return None
-    x0, y0 = TILE_ORIGIN
+    by_id = {tile_id(c, r): counts for (c, r), counts in tiles.items()}
+    outside = by_id.pop(None, None) is not None
+    if outside:
+        log.warning("changed records outside the tile grid are not counted in changed_tiles")
     return [
-        {
-            "xmin": x0 + c * TILE_SIZE,
-            "ymin": y0 + r * TILE_SIZE,
-            "xmax": x0 + (c + 1) * TILE_SIZE,
-            "ymax": y0 + (r + 1) * TILE_SIZE,
-            **{k: counts.get(k, 0) for k in CHANGE_KINDS},
-        }
-        for (c, r), counts in sorted(tiles.items())
-    ]
+        {"tile": t, **{k: by_id[t].get(k, 0) for k in CHANGE_KINDS}} for t in sorted(by_id)
+    ] or None
+
+
+def tile_grid():
+    """The tile grid as GeoParquet bytes: each tile's id ("tile") and polygon
+    ("geometry", EPSG:3005), in id order"""
+    ids = numpy.arange(TILE_COLUMNS * TILE_ROWS, dtype=numpy.int32)
+    x0, y0 = TILE_ORIGIN
+    xs = x0 + (ids % TILE_COLUMNS) * TILE_SIZE
+    ys = y0 + (ids // TILE_COLUMNS) * TILE_SIZE
+    boxes = shapely.box(xs, ys, xs + TILE_SIZE, ys + TILE_SIZE)
+    crs_json = pyproj.CRS.from_user_input(TILE_CRS).to_json_dict()
+    bbox = (x0, y0, x0 + TILE_COLUMNS * TILE_SIZE, y0 + TILE_ROWS * TILE_SIZE)
+    geo = filesource._geo_metadata(crs_json, ["Polygon"], bbox)
+    geometry_type = ga.wkb().with_crs(json.dumps(crs_json))
+    schema = pyarrow.schema(
+        [("tile", pyarrow.int32()), ("geometry", geometry_type)],
+        metadata={"geo": json.dumps(geo)},
+    )
+    table = pyarrow.table(
+        [ids, geometry_type.wrap_array(pyarrow.array(shapely.to_wkb(boxes)))], schema=schema
+    )
+    buffer = io.BytesIO()
+    pq.write_table(table, buffer, **PARQUET_COMPRESSION)
+    return buffer.getvalue()
 
 
 def _keys_as_strings(log_table):
@@ -2154,6 +2190,7 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     manifest = read_manifest(dest)
     for path in sorted(SCHEMA_PATH.glob("*.json")):
         dest.put(path.read_bytes(), *SCHEMA_DIR, path.name)
+    dest.put(tile_grid(), TILES)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated
