@@ -31,6 +31,7 @@ page does that with [geopandas](https://geopandas.org) in Python,
 - Replication and change logging are untested prototypes.
 - The replication schedules don't follow when the custodians update the data, so a
   table here can be out of date.
+- This documentation is machine generated. It will be improved prior to a v1 release.
 - Until bc2parquet is released, use the official sources: the
   [BC Data Catalogue](https://catalogue.data.gov.bc.ca), or
   [bcdata](https://github.com/bcgov/bcdata_py) in Python and
