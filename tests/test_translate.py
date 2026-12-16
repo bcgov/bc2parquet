@@ -117,6 +117,8 @@ def test_translations_configured():
 )
 def test_config(fields, message):
     text = '["whse_test.untranslated"]\nschedule = "weekly"\nhash_columns = ["name"]\n'
-    text += "".join(f"{k} = {str(v).lower() if isinstance(v, bool) else repr(v)}\n" for k, v in fields.items())
+    text += "".join(
+        f"{k} = {str(v).lower() if isinstance(v, bool) else repr(v)}\n" for k, v in fields.items()
+    )
     with pytest.raises(replicate.ConfigError, match=message):
         replicate.load_config(text, table_metadata={})
