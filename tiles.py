@@ -10,20 +10,13 @@ A tile's id is its lower-left corner in CELL (Hectares BC) cells from the origin
 row * ID_ROW + column, so ids don't depend on the tile size or the grid's extent.
 Readers needn't decode them: FILE, in the mirror's root, holds each tile's id and
 square. The grid changes only with a new layout version, so FILE isn't written by
-replicate.py's runs, but once per layout version, by this script:
-
-    python tiles.py --dest s3://bucket/prefix
-
-The destination is --dest, or the BC2PARQUET_DEST environment variable, as for
-replicate.py. FILE is written only if it differs from the destination's.
+replicate.py's runs, but once per layout version, by publish_layout.py (publish).
 """
 
-import argparse
 import io
 import json
 import logging
 import math
-import os
 from pathlib import Path
 
 import geoarrow.pyarrow as ga
@@ -137,24 +130,3 @@ def publish(dest):
     """Write FILE, the grid, to dest (a replicate.Destination) unless it already holds
     it. Returns whether it wrote"""
     return dest.put_if_changed(grid(), FILE)
-
-
-def main():
-    import replicate  # imports this module: only needed here
-
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--dest",
-        default=os.environ.get(replicate.DEST_ENV),
-        help=f"destination URI (default: ${replicate.DEST_ENV})",
-    )
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format=replicate.LOG_FORMAT)
-    if not args.dest:
-        parser.error(f"no destination: use --dest or set ${replicate.DEST_ENV}")
-    written = publish(replicate.Destination(args.dest))
-    log.info(f"{FILE} {'written' if written else 'unchanged'}")
-
-
-if __name__ == "__main__":
-    main()

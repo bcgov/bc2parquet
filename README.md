@@ -76,10 +76,12 @@ Credentials and endpoints come from the service's standard environment variables
 
 Exit codes: `0` every due table was checked, `1` one or more tables failed.
 
-`tiles.parquet`, the grid of tiles the change logs count changes in, isn't written by
-runs. Write it once per layout version (the grid changes only with one):
+Runs don't publish the layout: the schema files (`schema/v0/`) and `tiles.parquet`, the
+grid of tiles the change logs count changes in. `publish_layout.py` does. Run it when
+releasing a layout version, or, while in alpha, after merging a change to the schemas.
+It writes only the files that changed:
 
-    uv run python tiles.py --dest DEST
+    uv run python publish_layout.py --dest DEST
 
 `.github/workflows/replicate.yml` runs the script daily.
 

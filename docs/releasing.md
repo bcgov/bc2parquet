@@ -15,7 +15,8 @@ git describe --tags --match 'v[0-9]*' <commit>
 ```
 
 Before v1, bc2parquet is in alpha: `schema/v0/` can change at any time without a new
-release.
+release. Runs don't publish the schemas, so after merging a change to them, publish
+them: `uv run python publish_layout.py --dest DEST`.
 
 ## Changes that need a release
 
@@ -77,9 +78,10 @@ reworked change log may not be worth converting.
 2. Before the next scheduled run, disable the replicate workflow.
 3. Run the migration, or delete every file under the destination prefix and start a full
    load.
-4. Write the tile grid, `tiles.parquet`, from the new `tiles.json`:
-   `uv run python tiles.py --dest DEST`. Runs don't write it. After a migration it's
-   unchanged unless the grid changed; after a rebuild it's missing until written.
+4. Publish the layout, the schema files and the tile grid (`tiles.parquet`, from the new
+   `tiles.json`): `uv run python publish_layout.py --dest DEST`. Runs don't write the
+   layout. After a migration it's unchanged unless the grid changed; after a rebuild it's
+   missing until written.
 5. Tag the merge commit and push the tag:
    ```
    git tag -a v2 -m "v2"
@@ -100,9 +102,3 @@ wording from:
 - the description in `layout.json`
 - the `manifest_version` description in `manifest.schema.json`
 - the comments next to `SCHEMA_DIR` and `MANIFEST_VERSION` in `replicate.py`
-
-Also stop runs publishing the schema files (#39). In alpha, `run()` writes `schema/v0/`
-at the start of every run (skipping unchanged files), because the schemas change with
-ordinary merges. From v1 they change only with a new version, so write them only on
-release: drop the schema loop from `run()`, and publish `schema/vN/` in a release step
-with `tiles.parquet`.

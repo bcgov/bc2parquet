@@ -650,7 +650,7 @@ def test_change_log_tiles_outside_grid(dest, download):
 
 
 def test_tile_grid(dest, download):
-    # a run doesn't write the grid: tiles.py does, once per layout version
+    # a run doesn't write the grid: publish_layout.py does, once per layout version
     download.data = {TABLE: gdf([1], ["a"], geoms=[in_tile(100, 50)])}
     run(dest, download, tables=[TABLE])
     assert not dest.exists("tiles.parquet")
@@ -1259,29 +1259,39 @@ def test_manifest_schema():
             check_manifest(manifest(bad))
 
 
-def test_schemas_published(dest, download):
+def test_runs_dont_publish_layout(dest, download):
+    # the schema files and the grid are written by publish_layout.py, not by runs
     download.data = {TABLE: gdf([1], ["a"])}
     run(dest, download, tables=[TABLE])
-    for path in (
-        replicate.LAYOUT_PATH,
-        replicate.MANIFEST_SCHEMA_PATH,
-        replicate.CHANGES_SCHEMA_PATH,
-        tiles.SPEC_PATH,
-    ):
-        assert dest.read_bytes(*replicate.SCHEMA_DIR, path.name) == path.read_bytes()
+    assert dest.list(*replicate.SCHEMA_DIR) == []
+    assert not dest.exists("tiles.parquet")
 
 
-def test_schemas_not_rewritten(dest, download):
-    # unchanged files aren't written again: each write adds a version in a versioned bucket
-    download.data = {TABLE: gdf([1], ["a"])}
-    run(dest, download, tables=[TABLE])
-    spec = (*replicate.SCHEMA_DIR, "tiles.json")
-    before = obstore.head(dest.store, dest.key(*spec))["last_modified"]
-    assert dest.put_if_changed(dest.read_bytes(*spec), *spec) is False
-    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
-    assert obstore.head(dest.store, dest.key(*spec))["last_modified"] == before
-    assert dest.put_if_changed(b"changed", *spec) is True
-    assert dest.read_bytes(*spec) == b"changed"
+def test_publish_layout(dest):
+    # the schema files and the grid, each written only if it changed
+    import publish_layout
+
+    schemas = sorted(p.name for p in replicate.SCHEMA_PATH.glob("*.json"))
+    written = publish_layout.publish(dest)
+    assert written == [f"schema/v0/{name}" for name in schemas] + ["tiles.parquet"]
+    assert dest.read_bytes("tiles.parquet") == tiles.grid()
+    for name in schemas:
+        path = replicate.SCHEMA_PATH / name
+        assert dest.read_bytes(*replicate.SCHEMA_DIR, name) == path.read_bytes()
+    assert publish_layout.publish(dest) == []
+    dest.put(b"old", *replicate.SCHEMA_DIR, "layout.json")
+    assert publish_layout.publish(dest) == ["schema/v0/layout.json"]
+
+
+def test_publish_layout_other_version(dest):
+    # a destination with a manifest of another version gets nothing
+    import publish_layout
+
+    dest.write_json({"manifest_version": 99, "tables": {}}, replicate.MANIFEST)
+    with pytest.raises(ValueError, match="manifest_version 99"):
+        publish_layout.publish(dest)
+    assert not dest.exists("tiles.parquet")
+    assert not dest.exists(*replicate.SCHEMA_DIR, "layout.json")
 
 
 def test_layout():

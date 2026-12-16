@@ -93,8 +93,8 @@ PARQUET_COMPRESSION = {"compression": "zstd", "compression_level": ZSTD_LEVEL}
 # the mirror's index of tables, also the script's state (last check of each table)
 MANIFEST = "manifest.json"
 # the mirror's layout (layout.json) and the schemas of its files, published at the
-# same path in the mirror. v0 while in alpha (as MANIFEST_VERSION): v1 at the first
-# release tag
+# same path in the mirror by publish_layout.py. v0 while in alpha (as
+# MANIFEST_VERSION): v1 at the first release tag
 SCHEMA_DIR = ("schema", "v0")
 SCHEMA_PATH = Path(__file__).resolve().parent.joinpath(*SCHEMA_DIR)
 LAYOUT_PATH = SCHEMA_PATH / "layout.json"
@@ -2104,8 +2104,6 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     if unknown:
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
-    for path in sorted(SCHEMA_PATH.glob("*.json")):
-        dest.put_if_changed(path.read_bytes(), *SCHEMA_DIR, path.name)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated
