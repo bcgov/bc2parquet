@@ -253,7 +253,7 @@
           "x-arrow-type": "list<element: key>"
         },
         "changed_tiles": {
-          "description": "Where the changed records are: for each 10 km tile with changes, its bounds (EPSG:3005) and the number of records inserted, deleted and updated in it. A record is counted in every tile it touches: inserted records where they are, deleted records where they were, updated records in both. Tiles are aligned to the Hectares BC 100 m grid. Null when no changed record has a geometry. Only in changes.parquet.",
+          "description": "Where the changed records are: for each tile with changes (tiles.json specifies the grid), its id (a tile of tiles.parquet) and the number of records inserted, deleted and updated in it. A record is counted in every tile it touches: inserted records where they are, deleted records where they were, updated records in both. Null when no changed record has a geometry. Only in changes.parquet.",
           "type": [
             "array",
             "null"
@@ -261,27 +261,15 @@
           "items": {
             "type": "object",
             "required": [
-              "xmin",
-              "ymin",
-              "xmax",
-              "ymax",
+              "tile",
               "inserted",
               "deleted",
               "updated"
             ],
             "additionalProperties": false,
             "properties": {
-              "xmin": {
-                "type": "number"
-              },
-              "ymin": {
-                "type": "number"
-              },
-              "xmax": {
-                "type": "number"
-              },
-              "ymax": {
-                "type": "number"
+              "tile": {
+                "type": "integer"
               },
               "inserted": {
                 "type": "integer"
@@ -294,7 +282,7 @@
               }
             }
           },
-          "x-arrow-type": "list<element: struct<xmin: double, ymin: double, xmax: double, ymax: double, inserted: int64, deleted: int64, updated: int64>>"
+          "x-arrow-type": "list<element: struct<tile: int64, inserted: int64, deleted: int64, updated: int64>>"
         },
         "duplicate_keys_previous": {
           "description": "Keys repeated in the previous file (allow_duplicates only). Only in changes.parquet.",

@@ -20,6 +20,7 @@ import pytest
 from shapely.geometry import LineString, Point
 
 import replicate
+import tiles
 
 pytest.importorskip("fit_changedetector")
 
@@ -570,12 +571,8 @@ def test_modified_geometry_is_update(dest, download):
 
 
 def tile(column, row, inserted=0, deleted=0, updated=0):
-    x, y = 159587.5 + column * 10_000, 173787.5 + row * 10_000
     return {
-        "xmin": x,
-        "ymin": y,
-        "xmax": x + 10_000,
-        "ymax": y + 10_000,
+        "tile": row * 100 * 100_000 + column * 100,
         "inserted": inserted,
         "deleted": deleted,
         "updated": updated,
@@ -628,16 +625,50 @@ def test_change_log_tiles(dest, download):
         [3],
         [1, 2, 5],
     )
+    # in id order: row by row
     assert row["changed_tiles"] == [
         tile(100, 50, inserted=1, deleted=1, updated=3),
-        tile(100, 51, inserted=1),
         tile(101, 50, inserted=1, updated=1),
-        tile(101, 51, inserted=1),
         tile(102, 50, inserted=1),
+        tile(100, 51, inserted=1),
+        tile(101, 51, inserted=1),
     ]
     # changes.json leaves them out, as the keys
     last = dest.read_json(TABLE, "changes.json")["changes"][-1]
     assert "changed_tiles" not in last
+
+
+def test_change_log_tiles_outside_grid(dest, download):
+    # a changed record outside the grid isn't counted: it has no tile id
+    download.data = {TABLE: gdf([1], ["a"], geoms=[in_tile(100, 50)])}
+    run(dest, download, tables=[TABLE])
+    download.data[TABLE] = gdf([1, 2], ["a", "b"], geoms=[in_tile(100, 50), in_tile(175, 50)])
+    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
+    row = changes(dest, TABLE)[-1]
+    assert row["inserted_keys"] == [2]
+    assert row["changed_tiles"] is None
+
+
+def test_tile_grid(dest, download):
+    # a run doesn't write the grid: publish_layout.py does, once per layout version
+    download.data = {TABLE: gdf([1], ["a"], geoms=[in_tile(100, 50)])}
+    run(dest, download, tables=[TABLE])
+    assert not dest.exists("tiles.parquet")
+    assert tiles.publish(dest) is True
+    assert tiles.publish(dest) is False  # unchanged: not written again
+    # a tile's id is its lower-left corner in 100 m cells from the origin,
+    # row * 100000 + column
+    grid = gpd.read_parquet(io.BytesIO(dest.read_bytes("tiles.parquet")))
+    assert grid.crs.to_epsg() == 3005
+    assert len(grid) == 175 * 158
+    assert grid.tile.is_monotonic_increasing
+    by_id = grid.set_index("tile").geometry
+    assert by_id[0].bounds == (159587.5, 173787.5, 169587.5, 183787.5)
+    assert by_id[500_010_000].contains(in_tile(100, 50))  # row 5000, column 10000
+    for tile, geometry in by_id.items():
+        x, y = 159587.5 + (tile % 100_000) * 100, 173787.5 + (tile // 100_000) * 100
+        assert geometry.bounds[:2] == (x, y)
+    assert grid.total_bounds.tolist() == [159587.5, 173787.5, 1909587.5, 1753787.5]
 
 
 def test_change_log_tiles_no_geometry(dest, download):
@@ -1228,15 +1259,39 @@ def test_manifest_schema():
             check_manifest(manifest(bad))
 
 
-def test_schemas_published(dest, download):
+def test_runs_dont_publish_layout(dest, download):
+    # the schema files and the grid are written by publish_layout.py, not by runs
     download.data = {TABLE: gdf([1], ["a"])}
     run(dest, download, tables=[TABLE])
-    for path in (
-        replicate.LAYOUT_PATH,
-        replicate.MANIFEST_SCHEMA_PATH,
-        replicate.CHANGES_SCHEMA_PATH,
-    ):
-        assert dest.read_bytes(*replicate.SCHEMA_DIR, path.name) == path.read_bytes()
+    assert dest.list(*replicate.SCHEMA_DIR) == []
+    assert not dest.exists("tiles.parquet")
+
+
+def test_publish_layout(dest):
+    # the schema files and the grid, each written only if it changed
+    import publish_layout
+
+    schemas = sorted(p.name for p in replicate.SCHEMA_PATH.glob("*.json"))
+    written = publish_layout.publish(dest)
+    assert written == [f"schema/v0/{name}" for name in schemas] + ["tiles.parquet"]
+    assert dest.read_bytes("tiles.parquet") == tiles.grid()
+    for name in schemas:
+        path = replicate.SCHEMA_PATH / name
+        assert dest.read_bytes(*replicate.SCHEMA_DIR, name) == path.read_bytes()
+    assert publish_layout.publish(dest) == []
+    dest.put(b"old", *replicate.SCHEMA_DIR, "layout.json")
+    assert publish_layout.publish(dest) == ["schema/v0/layout.json"]
+
+
+def test_publish_layout_other_version(dest):
+    # a destination with a manifest of another version gets nothing
+    import publish_layout
+
+    dest.write_json({"manifest_version": 99, "tables": {}}, replicate.MANIFEST)
+    with pytest.raises(ValueError, match="manifest_version 99"):
+        publish_layout.publish(dest)
+    assert not dest.exists("tiles.parquet")
+    assert not dest.exists(*replicate.SCHEMA_DIR, "layout.json")
 
 
 def test_layout():
