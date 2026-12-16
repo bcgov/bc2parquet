@@ -20,6 +20,11 @@ GeoParquet, following the
   `geometry_area` and `geometry_len` in BCGW exports), and a few others named in
   `replication.toml` (eg FTEN's `feature_area`). Columns recorded or kept by the source's
   own model (eg the Freshwater Atlas's `area_ha` and `length_metre`) are kept
+- otherwise the source's values, except in translated tables: their values are
+  normalized where the source changes them without changing what they mean (eg a list it
+  gives in no fixed order, sorted). The footer's `translation` names the translation, in
+  [`translate/`](https://github.com/bcgov/bc2parquet/tree/main/translate), and the
+  manifest lists it too
 
 For GDAL (eg QGIS, ogr2ogr), an integer primary key is set as the FID, and the table and
 column comments are in GDAL's metadata keys. With `ogr2ogr` to PostgreSQL, column comments
@@ -48,6 +53,13 @@ tests check every file written against it). File sources add fields of their own
 | `source_url`, `source_table`, `source_etag`, `source_last_modified` | the zip and its version |
 | `column_types`, `partition` | the options used |
 | `bc2parquet_commit` | the [bc2parquet](https://github.com/bcgov/bc2parquet) commit that wrote the file |
+
+Translated tables (WFS or file sources) add:
+
+| Field | |
+|---|---|
+| `translation` | the translation the values were normalized with, eg `translate/whse_fish.fiss_fish_obsrvtn_pnt_sp.sql` |
+| `translation_hash` | the hash of its SQL. `content_hash` is of the translated rows |
 
 bcdata's `schema_hash` and `ContentHasher`
 ([`parquet.py`](https://github.com/bcgov/bcdata_py/blob/v0.21.0/src/bcdata/parquet.py))
@@ -107,6 +119,11 @@ with its Arrow type (`x-arrow-type`). The first columns say when:
 - `checked`: when the change was found, the start of the run that checked the table
 - `previous_downloaded`, `current_downloaded`: when the two files were downloaded. The
   change happened at the source between them
+
+In a translated table, `previous_translation_hash` and `current_translation_hash` record
+the translation each file was normalized with. Where they differ, the change can come from
+the translation (eg one added or edited), not only from the source. Keys, like the
+values, are the translated ones.
 
 ## `changes.json`
 

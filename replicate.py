@@ -6,7 +6,9 @@ initial load):
 
 1. download the whole table to a temp file: a WFS table with bcdata.to_parquet, a
    table from a file source (a zip) with filesource.to_parquet. A file source whose
-   ETag and options are those last recorded isn't downloaded (unchanged)
+   ETag and options are those last recorded isn't downloaded (unchanged). A table
+   with translate = true then has its values normalized by translate/<table>.sql
+   (see translate.py)
 2. compare its content_hash, and its catalogue metadata (description, comments,
    column descriptions, catalogue record), with the file at the destination
    (footer only)
@@ -74,6 +76,7 @@ from bcdata.parquet import ZSTD_LEVEL, DownloadCheckError
 
 import filesource
 import tiles
+import translate
 
 try:
     import obstore
@@ -125,6 +128,8 @@ MANIFEST_FIELDS = (
     "schema_hash",
     "content_hash",
     "downloaded",
+    "translation",
+    "translation_hash",
     "replication",
     "partitions",  # partitioned tables
 )
@@ -169,6 +174,7 @@ FIELDS = {
     "exclude_columns",
     "allow_duplicates",
     "rekey",
+    "translate",
     # file sources (see filesource.py)
     "source",
     "source_table",
@@ -279,6 +285,15 @@ def load_config(text=None, table_metadata=None):
             _check_day(table, fields)
         if not isinstance(fields.get("rekey", False), bool):
             raise ConfigError(f"{table}: rekey must be true or false")
+        if not isinstance(fields.get("translate", False), bool):
+            raise ConfigError(f"{table}: translate must be true or false")
+        if fields.get("translate"):
+            if not translate.sql_path(table).is_file():
+                raise ConfigError(
+                    f"{table}: translate is set, but there's no {translate.relative_path(table)}"
+                )
+            if "partition_tables" in fields:
+                raise ConfigError(f"{table}: translate doesn't apply to partitioned tables")
         if "source" in fields:
             primary_key = _check_source_fields(table, fields)
         else:
@@ -491,7 +506,7 @@ def find_source_problems(config, manifest=None):
                 for table in tables:
                     problems.append((table, f"source {source} can't be read: {e}"))
                 continue
-            tables = [t for t in tables if not _checked(config[t], entries.get(t), info)]
+            tables = [t for t in tables if not _checked(t, config[t], entries.get(t), info)]
             if not tables:
                 log.info(f"{source}: unchanged since replicated, not read")
                 continue
@@ -1072,8 +1087,8 @@ def change_log_schema(key_type):
             ("current_downloaded", string),
             ("kind", string),  # initial | changed | metadata
             ("data_changed", flag),
-            # catalogue metadata fields (METADATA_FIELDS) that differ from the
-            # previous file. Null for an initial load
+            # catalogue metadata fields, and translation_hash (METADATA_FIELDS),
+            # that differ from the previous file. Null for an initial load
             ("metadata_changed", strings),
             # the previous and new files (bcdata footer metadata)
             ("previous_content_hash", string),
@@ -1120,14 +1135,18 @@ def change_log_schema(key_type):
             ("bcdata_version", string),
             ("fit_changedetector_version", string),
             ("bc2parquet_commit", string),
+            # the hash of each file's translation (translate.py). Null: not translated
+            ("previous_translation_hash", string),
+            ("current_translation_hash", string),
         ]
     )
 
 
-# bcdata footer fields describing the table, from the BC Data Catalogue. They
-# aren't part of content_hash, so an edit to the catalogue record alone is found
+# bcdata footer fields describing the table, from the BC Data Catalogue, and the hash
+# of its translation (translate.py). They aren't part of content_hash, so an edit to
+# the catalogue record, or a translation edited without changing the data, is found
 # by comparing them
-METADATA_FIELDS = ("description", "comments", "columns", "catalogue")
+METADATA_FIELDS = ("description", "comments", "columns", "catalogue", "translation_hash")
 
 
 def metadata_changes(previous_meta, new_meta):
@@ -1424,7 +1443,7 @@ class Download:
             if source not in self.source_info:
                 self.source_info[source] = filesource.source_info(source)
             info = self.source_info[source]
-        return source_state(fields, info)
+        return source_state(table, fields, info)
 
     def close(self):
         self.sources.close()
@@ -1442,22 +1461,23 @@ SOURCE_OPTIONS = (
 )
 
 
-def source_state(fields, info):
+def source_state(table, fields, info):
     """A file source table's state, as its manifest entry's source_checked records
-    it: the source's ETag (from filesource.source_info) and the table's options"""
-    return {
-        "source_etag": info.get("etag"),
-        "options": {k: fields.get(k) for k in SOURCE_OPTIONS},
-    }
+    it: the source's ETag (from filesource.source_info) and the table's options
+    (with its translation's hash, if translated, so an edit to it rewrites the file)"""
+    options = {k: fields.get(k) for k in SOURCE_OPTIONS}
+    if fields.get("translate"):
+        options["translation_hash"] = translate.sql_hash(table)
+    return {"source_etag": info.get("etag"), "options": options}
 
 
-def _checked(fields, entry, info):
+def _checked(table, fields, entry, info):
     """Whether replication last read the table from this version of its source, with
     these options (source_checked), so validation needn't read it. Not for a table
     with hash_columns, which source_checked doesn't record"""
     if "hash_columns" in fields or not info.get("etag"):
         return False
-    return (entry or {}).get("source_checked") == source_state(fields, info)
+    return (entry or {}).get("source_checked") == source_state(table, fields, info)
 
 
 def source_unchanged(entry, table, download):
@@ -1511,6 +1531,9 @@ def replicate_table(dest, table, fields, now, download, table_metadata=None, bef
 
         new_path = os.path.join(tmpdir, "current.parquet")
         download(table, out_path=new_path)
+        if fields.get("translate"):
+            # rows sharing a position are sorted again by the (translated) key
+            translate.apply(new_path, table, keys.hash_columns or [keys.column])
         new_meta = read_bcdata_metadata(new_path)
         # a configured catalogue whose lookup failed isn't recorded as checked, so
         # the next run downloads again and retries it
@@ -1622,7 +1645,7 @@ def change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed):
         "bc2parquet_commit": bc2parquet_commit(),
     }
     for prefix, meta in (("previous", previous_meta), ("current", new_meta)):
-        for k in ("content_hash", "schema_hash", "feature_count", "downloaded"):
+        for k in ("content_hash", "schema_hash", "feature_count", "downloaded", "translation_hash"):
             row[f"{prefix}_{k}"] = (meta or {}).get(k)
     return row
 
@@ -1682,6 +1705,10 @@ def describe_file(table, footer):
         "content_hash": meta["content_hash"],
         "downloaded": meta.get("downloaded"),
     }
+    if meta.get("translation"):
+        # the translation the file's values were normalized with (translate.py)
+        fields["translation"] = meta["translation"]
+        fields["translation_hash"] = meta["translation_hash"]
     fields.update(catalogue_fields(meta.get("catalogue")))
     # the WFS, or the file source
     fields["source_url"] = meta.get("source_url")

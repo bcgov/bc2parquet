@@ -176,6 +176,34 @@ column_types = { linear_feature_id = "int64", watershed_group_id = "int32" }
   partitions. If the source has changed again by then, the table fails with
   `PartialUploadError` until the change log's last row and its partitions are deleted.
 
+### Translations
+
+A table's values can be normalized before they're compared and published, where the
+source changes them without changing what they mean. A table with `translate = true`
+is translated by `translate/<table>.sql`: DuckDB SQL ending in a `SELECT` from `source`
+(the download) that names only the columns it changes. Any statements before it set it
+up (eg a `CREATE TEMP MACRO`). For example, sorting a list the source gives in no fixed
+order:
+
+```sql
+SELECT * REPLACE (array_to_string(list_sort(string_split(codes, ',')), ',') AS codes)
+FROM source
+```
+
+- Translations change values only. A translation that drops, adds or repeats a row,
+  changes a column or its type, or changes the geometry fails the table.
+- Rows are sorted again after the translation, since it can change key columns.
+- The file's footer, the manifest and the change log record the translation (its path
+  and the hash of its SQL), so a translated table is never taken for a verbatim copy, and
+  a change caused by editing a translation can be told apart from one at the source.
+- Adding a translation to a mirrored table logs one change: the values it normalizes.
+  Editing one logs a change if the data changes, and otherwise a `metadata` change.
+- Not for partitioned tables. Each translation has a test (`tests/test_translate.py`):
+  give it rows with the cases it handles, including nulls and empty values.
+
+Normalizations only: no filtering rows, joins or derived columns, or corrections of
+errors at the source (those belong with the custodian).
+
 ### Validating
 
 Check the config against the live services:
@@ -218,7 +246,8 @@ each check.
 For each due table:
 
 1. **Download** the whole table to a temp file. A WFS download whose record count
-   doesn't match the WFS's, or whose key isn't unique, is retried once.
+   doesn't match the WFS's, or whose key isn't unique, is retried once. A translated
+   table's values are then normalized (see [Translations](#translations)).
 2. **Compare** its `content_hash` with the target file's:
    - **initial**: no target file yet
    - **unchanged**: same content and metadata. Only the manifest is updated

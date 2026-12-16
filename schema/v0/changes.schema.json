@@ -77,7 +77,9 @@
         "partitions_changed",
         "bcdata_version",
         "fit_changedetector_version",
-        "bc2parquet_commit"
+        "bc2parquet_commit",
+        "previous_translation_hash",
+        "current_translation_hash"
       ],
       "additionalProperties": false,
       "properties": {
@@ -106,7 +108,7 @@
           "x-arrow-type": "string"
         },
         "kind": {
-          "description": "initial: the first load. changed: records or columns changed. metadata: only catalogue metadata changed.",
+          "description": "initial: the first load. changed: records or columns changed. metadata: only catalogue metadata, or the translation, changed.",
           "type": "string",
           "enum": [
             "initial",
@@ -121,7 +123,7 @@
           "x-arrow-type": "bool"
         },
         "metadata_changed": {
-          "description": "Catalogue metadata fields of the file footer (description, comments, columns, catalogue) that differ from the previous file. Null for an initial load.",
+          "description": "Fields of the file footer that differ from the previous file: catalogue metadata (description, comments, columns, catalogue), and translation_hash (the table's translation). Null for an initial load.",
           "type": [
             "array",
             "null"
@@ -456,6 +458,22 @@
         },
         "bc2parquet_commit": {
           "description": "The bc2parquet git commit the run used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "previous_translation_hash": {
+          "description": "The hash of the translation the previous file's values were normalized with (its translation_hash). Null: not translated, or an initial load. A change between previous_translation_hash and current_translation_hash comes from the translation, not only the source.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "current_translation_hash": {
+          "description": "The hash of the translation the new file's values were normalized with. Null: not translated.",
           "type": [
             "string",
             "null"

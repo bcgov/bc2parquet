@@ -51,6 +51,12 @@
 #                 checked when a change is logged: remove rekey once the change log
 #                 has a row with the new key (until then, runs warn that it is still
 #                 set).
+#   translate     true to normalize the table's values with translate/<table>.sql
+#                 before it's compared and published, eg to sort lists the source
+#                 gives in no fixed order (see translate.py). Values only: a
+#                 translation keeps every row, column and type, and the geometry. Not
+#                 for partitioned tables. The first run after a translation is added
+#                 or edited logs the values it changes
 #
 #   FILE SOURCES: tables read from a zip file, rather than from the WFS (see
 #   filesource.py). They have no BC Data Catalogue record
@@ -102,7 +108,8 @@ schedule = "weekly"
 exclude_columns = ["fish_observation_point_id", "objectid"]
 allow_duplicates = true
 # these columns form a fairly stable key. The order of values in life_stage_code (and
-# activity_code) can change at the source; handling that is out of scope here
+# activity_code) can change at the source: the translation sorts them
+translate = true
 hash_columns = [
     "source",
     "species_code",
