@@ -481,7 +481,7 @@ tiles["changes"] = tiles.inserted + tiles.deleted + tiles.updated
 m = tiles.explore(
     column="changes",
     cmap="YlOrRd",
-    style_kwds={"fillOpacity": 0.5},
+    style_kwds={"fillOpacity": 0.5, "color": "#404040", "weight": 0.5},
     tiles="Esri.WorldGrayCanvas",
 )
 changed.explore(m=m, color="black")
@@ -521,7 +521,7 @@ bounds <- sf::st_bbox(extent)
 
 ggplot() +
   tidyterra::geom_spatraster_rgb(data = basemap) +
-  geom_sf(data = tiles, aes(fill = changes), colour = NA, alpha = 0.8) +
+  geom_sf(data = tiles, aes(fill = changes), colour = "#404040", linewidth = 0.1, alpha = 0.8) +
   geom_sf(data = changed, fill = NA, colour = "black", linewidth = 0.3) +
   scale_fill_distiller(palette = "YlOrRd", direction = 1) +
   coord_sf(
