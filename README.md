@@ -57,7 +57,10 @@ The docs in `docs/` are a [Quarto](https://quarto.org) website. Their examples a
 Python, R and SQL, run with knitr: R runs the Python with reticulate, in this project's
 environment. To render them you need R, with:
 
-    install.packages(c("dbplyr", "dplyr", "jsonlite", "knitr", "remotes", "reticulate", "rmarkdown", "sf"))
+    install.packages(c(
+      "dbplyr", "dplyr", "duckdb", "jsonlite", "knitr", "mapview", "remotes", "reticulate",
+      "rmarkdown", "sf", "tidyr"
+    ))
     remotes::install_github("mountainMath/r2parquet")
 
 The `docs` extra installs Quarto:

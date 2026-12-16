@@ -1,3 +1,5 @@
+# written by Quarto when it renders the docs
+exclude: ^docs/_freeze/
 repos:
 - repo: https://github.com/astral-sh/uv-pre-commit
   rev: 0.12.15
@@ -19,8 +21,8 @@ repos:
     -   id: check-json
     -   id: pretty-format-json
         args: [--autofix, --no-sort-keys]
-        # laid out by hand, short arrays and objects on one line; Quarto writes _freeze
-        exclude: ^(schema/v0/manifest\.schema\.json|docs/_freeze/.*)$
+        # laid out by hand, short arrays and objects on one line
+        exclude: ^schema/v0/manifest\.schema\.json$
 - repo: https://github.com/codespell-project/codespell
   rev: v2.4.2
   hooks:

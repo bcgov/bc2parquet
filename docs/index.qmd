@@ -441,8 +441,103 @@ WHERE tenure_number_id IN (
 
 :::
 
-Deleted records aren't in the table any more: the log has their keys, and the tiles they
-were in (`changed_tiles`). Before comparing keys across changes, check that the key
-didn't change (`rekeyed`). The
+### Where records changed
+
+The records above are where the inserted and updated records are now. Deleted records
+aren't in the table any more, and an updated record may have moved, so the log also
+says where the changes were: `changed_tiles` lists, for each check, the 10 km tiles
+(EPSG:3005) that changed records touch, with the number of records inserted, deleted and
+updated in each. A deleted record is counted where it was, an updated record both where
+it was and where it is.
+
+To map them, make each tile a polygon, add up each tile's changes since the date, and
+show the changed records over them:
+
+::: {.panel-tabset group="language"}
+
+#### Python
+
+`explore()` needs folium, mapclassify and matplotlib (`pip install folium mapclassify
+matplotlib`).
+
+```{python}
+import shapely
+
+log = pandas.read_parquet(changes, columns=["checked", "changed_tiles"])
+since = log[log.checked >= pandas.Timestamp("2026-12-01", tz="UTC")]
+
+tiles = (
+    pandas.DataFrame(since.changed_tiles.dropna().explode().tolist())
+    .groupby(["xmin", "ymin", "xmax", "ymax"], as_index=False)[["inserted", "deleted", "updated"]]
+    .sum()
+)
+tiles = geopandas.GeoDataFrame(
+    tiles[["inserted", "deleted", "updated"]],
+    geometry=shapely.box(tiles.xmin, tiles.ymin, tiles.xmax, tiles.ymax),
+    crs=3005,
+)
+tiles["changes"] = tiles.inserted + tiles.deleted + tiles.updated
+
+m = tiles.explore(column="changes", cmap="YlOrRd", style_kwds={"fillOpacity": 0.5})
+changed.explore(m=m, color="black")
+```
+
+#### R
+
+`mapview` draws the map, and `tidyr` unnests the tiles
+(`install.packages(c("mapview", "tidyr"))`).
+
+```{r}
+tiles <- parquet_tbl(changes) |>
+  filter(`checked` >= "2026-12-01") |>
+  select(changed_tiles) |>
+  collect() |>
+  tidyr::unnest(changed_tiles) |>
+  summarise(across(c(inserted, deleted, updated), sum), .by = c(xmin, ymin, xmax, ymax)) |>
+  mutate(
+    changes = inserted + deleted + updated,
+    geometry = sprintf(
+      "POLYGON((%f %f, %f %f, %f %f, %f %f, %f %f))",
+      xmin, ymin, xmax, ymin, xmax, ymax, xmin, ymax, xmin, ymin
+    )
+  ) |>
+  select(inserted, deleted, updated, changes, geometry) |>
+  sf::st_as_sf(wkt = "geometry", crs = 3005)
+
+mapview::mapview(
+  tiles,
+  zcol = "changes", col.regions = hcl.colors(9, "YlOrRd", rev = TRUE), alpha.regions = 0.5,
+  layer.name = "changes", map.types = "OpenStreetMap"
+) +
+  mapview::mapview(changed, col.regions = "black", layer.name = "changed records")
+```
+
+#### SQL
+
+Write the tiles to a file, to open in a GIS (eg QGIS) with the changed records:
+
+```sql
+INSTALL spatial;
+LOAD spatial;
+SET geometry_always_xy = true;
+COPY (
+    -- sums as BIGINT: GDAL can't write DuckDB's 128-bit sums
+    SELECT ST_MakeEnvelope(t.xmin, t.ymin, t.xmax, t.ymax) AS geometry,
+           sum(t.inserted)::BIGINT AS inserted,
+           sum(t.deleted)::BIGINT AS deleted,
+           sum(t.updated)::BIGINT AS updated,
+           sum(t.inserted + t.deleted + t.updated)::BIGINT AS changes
+    FROM (
+        SELECT unnest(changed_tiles) AS t
+        FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet'
+        WHERE checked >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
+    )
+    GROUP BY t.xmin, t.ymin, t.xmax, t.ymax
+) TO 'changed_tiles.gpkg' (FORMAT GDAL, DRIVER 'GPKG', SRS 'EPSG:3005');
+```
+
+:::
+
+Before comparing keys across changes, check that the key didn't change (`rekeyed`). The
 [full reference](https://github.com/bcgov/bc2parquet/blob/main/docs/files.md#changesparquet)
 describes every column, with more examples.
