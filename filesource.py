@@ -12,8 +12,8 @@ writes:
 - zstd compression, and gdal:schema "fid" for an integer primary key
 
 Column names are lowercased and the geometry column is named "geometry". The columns
-a file geodatabase maintains from the geometry (eg GEOMETRY_Length, Shape_Area) are
-left out. Other columns keep the source's types, unless given a type (column_types:
+a file geodatabase maintains from the geometry (eg GEOMETRY_Length, Shape_Area), and
+the BCGW's feature_area_sqm and feature_length_m, are left out. Other columns keep the source's types, unless given a type (column_types:
 eg the Freshwater Atlas stores its ids as doubles). Casts are checked: a value that
 doesn't fit the type (eg 1.5 as an integer) fails the table. Geometries are written
 as the source stores them (no repair, measures kept).
@@ -77,6 +77,11 @@ GEOMETRY_DERIVED = ("_length", "_area")
 # columns derived from the geometry in BCGW exports (eg VEG_COMP_LYR_R1_POLY,
 # FWA_BAYS_AND_CHANNELS_POLY): not on the WFS
 BCGW_GEOMETRY_DERIVED = ("geometry_area", "geometry_len")
+# the area and length the BCGW derives from each geometry, on the WFS and in BCGW
+# exports (eg PMBC_PARCEL_FABRIC_POLY_SVW): not kept in any table (they're computed
+# from the geometry, and can be recomputed at the source without the geometry
+# changing). Other columns derived from the geometry are left out with exclude_columns
+FEATURE_GEOMETRY_DERIVED = ("feature_area_sqm", "feature_length_m")
 
 _DUCKDB_GEOMETRY_TYPES = {
     "POINT": "Point",
@@ -333,7 +338,7 @@ def table_columns(gdal_path, source_table):
     if spatial:
         names = {(info.get("geometry_name") or "shape").lower(), "shape"}
         derived = {n + suffix for n in names for suffix in GEOMETRY_DERIVED}
-        derived.update(BCGW_GEOMETRY_DERIVED)
+        derived.update(BCGW_GEOMETRY_DERIVED + FEATURE_GEOMETRY_DERIVED)
     columns = {f.lower(): f for f in info["fields"] if f.lower() not in derived}
     return columns, spatial
 

@@ -33,7 +33,9 @@
 #                 the source is reloaded (otherwise every reload would change the file,
 #                 and be logged as a change). Every other column is written, including
 #                 columns the source adds later. Not the primary key, the geometry, or
-#                 a hash_columns column. For file sources, not with columns
+#                 a hash_columns column. For file sources, not with columns. Also for
+#                 columns derived from the geometry (eg FTEN's feature_area): the
+#                 BCGW's feature_area_sqm and feature_length_m are always left out
 #   allow_duplicates  with hash_columns only: true to compare a table where some
 #                 records share hash_columns values (the first is compared, the rest
 #                 are counted and their keys listed in the change log). Default false:
@@ -186,13 +188,19 @@ hash_columns = [
     "ml_type_code",
     "life_cycle_status_code",
 ]
+# the area and perimeter, as computed from the geometry
+exclude_columns = ["feature_area", "feature_perimeter"]
 
 ["whse_forest_tenure.ften_range_poly_svw"]
 schedule = "monthly"
+# the area and perimeter, as computed from the geometry
+exclude_columns = ["feature_area", "feature_perimeter"]
 
 ["whse_forest_tenure.ften_road_section_lines_svw"]
 schedule = "monthly"
 hash_columns = ["forest_file_id", "road_section_id", "life_cycle_status_code"]
+# the length, as computed from the geometry
+exclude_columns = ["feature_length"]
 
 ["whse_forest_vegetation.ogsr_priority_def_area_cur_sp"]
 schedule = "monthly"
