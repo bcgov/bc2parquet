@@ -649,10 +649,14 @@ def test_change_log_tiles_outside_grid(dest, download):
 
 
 def test_tile_grid(dest, download):
-    # each run writes the grid: a tile's id is its lower-left corner in 100 m cells from
-    # the origin, row * 100000 + column
+    # a run doesn't write the grid: publish_tiles does, once per layout version
     download.data = {TABLE: gdf([1], ["a"], geoms=[in_tile(100, 50)])}
     run(dest, download, tables=[TABLE])
+    assert not dest.exists("tiles.parquet")
+    assert replicate.publish_tiles(dest) is True
+    assert replicate.publish_tiles(dest) is False  # unchanged: not written again
+    # a tile's id is its lower-left corner in 100 m cells from the origin,
+    # row * 100000 + column
     tiles = gpd.read_parquet(io.BytesIO(dest.read_bytes("tiles.parquet")))
     assert tiles.crs.to_epsg() == 3005
     assert len(tiles) == 175 * 158
@@ -1270,13 +1274,13 @@ def test_schemas_not_rewritten(dest, download):
     # unchanged files aren't written again: each write adds a version in a versioned bucket
     download.data = {TABLE: gdf([1], ["a"])}
     run(dest, download, tables=[TABLE])
-    files = [(*replicate.SCHEMA_DIR, "tiles.json"), ("tiles.parquet",)]
-    before = [obstore.head(dest.store, dest.key(*f))["last_modified"] for f in files]
-    assert dest.put_if_changed(dest.read_bytes("tiles.parquet"), "tiles.parquet") is False
+    spec = (*replicate.SCHEMA_DIR, "tiles.json")
+    before = obstore.head(dest.store, dest.key(*spec))["last_modified"]
+    assert dest.put_if_changed(dest.read_bytes(*spec), *spec) is False
     run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
-    assert [obstore.head(dest.store, dest.key(*f))["last_modified"] for f in files] == before
-    assert dest.put_if_changed(b"changed", "tiles.parquet") is True
-    assert dest.read_bytes("tiles.parquet") == b"changed"
+    assert obstore.head(dest.store, dest.key(*spec))["last_modified"] == before
+    assert dest.put_if_changed(b"changed", *spec) is True
+    assert dest.read_bytes(*spec) == b"changed"
 
 
 def test_layout():

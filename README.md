@@ -65,6 +65,7 @@ See [Finding changed records](docs/files.md#finding-changed-records) to query th
 | `-v` | debug logging |
 | `--validate` | check `replication.toml` instead of replicating (see [Validating](#validating)) |
 | `--manifest` | with `--validate`: the mirror's `manifest.json` (URL or path), to read only the file sources that changed since they were replicated |
+| `--tiles` | write `tiles.parquet`, the tile grid change logs count changes in, instead of replicating. Run it once per layout version (the grid changes only with one) |
 
 Example destinations:
 

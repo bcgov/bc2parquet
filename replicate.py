@@ -1188,7 +1188,8 @@ KEY_LIST_COLUMNS = (
 # and bcdata.parquet.BC_BOUNDS (to 1,900,000, 1,750,000). A tile's id is its lower-left
 # corner in TILE_CELL (Hectares BC) cells from the origin: row * TILE_ID_ROW + column, so
 # ids don't depend on the tile size or the grid's extent. Readers needn't decode them:
-# TILES, in the mirror's root, holds each tile's id and polygon
+# TILES, in the mirror's root, holds each tile's id and polygon. It's written once per
+# layout version (publish_tiles, --tiles), not by run()
 TILES_SPEC_PATH = SCHEMA_PATH / "tiles.json"
 _tiles_spec = json.loads(TILES_SPEC_PATH.read_text())
 TILE_SIZE = _tiles_spec["size"]
@@ -1228,6 +1229,13 @@ def tile_column(tiles):
     return [
         {"tile": t, **{k: by_id[t].get(k, 0) for k in CHANGE_KINDS}} for t in sorted(by_id)
     ] or None
+
+
+def publish_tiles(dest):
+    """Write TILES, the tile grid, to dest, unless it already holds it. Not part of a
+    run: the grid changes only with a new layout version (see schema/v0/tiles.json).
+    Returns whether it wrote"""
+    return dest.put_if_changed(tile_grid(), TILES)
 
 
 def tile_grid():
@@ -2209,7 +2217,6 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     manifest = read_manifest(dest)
     for path in sorted(SCHEMA_PATH.glob("*.json")):
         dest.put_if_changed(path.read_bytes(), *SCHEMA_DIR, path.name)
-    dest.put_if_changed(tile_grid(), TILES)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated
@@ -2371,6 +2378,12 @@ def main():
         help="with --validate: the mirror's manifest.json (URL or path), to read only "
         "the file sources that changed since they were replicated",
     )
+    parser.add_argument(
+        "--tiles",
+        action="store_true",
+        help=f"write {TILES}, the tile grid change logs count changes in, instead of "
+        "replicating (once per layout version)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(
@@ -2381,6 +2394,10 @@ def main():
         return
     if not args.dest:
         parser.error(f"no destination: use --dest or set ${DEST_ENV}")
+    if args.tiles:
+        written = publish_tiles(Destination(args.dest))
+        log.info(f"{TILES} {'written' if written else 'unchanged'}")
+        return
     config = load_config()
     tables = [t.strip().lower() for t in args.tables.split(",")] if args.tables else None
     failures = run(Destination(args.dest), config, tables=tables, force=args.force)
