@@ -34,9 +34,9 @@ def translated(con, columns):
 
 
 def test_fiss_translation(con):
-    # each list of codes sorted, its names kept with their codes; nulls, empty values,
-    # single values, codes without names, names without codes, and lists that don't
-    # pair up kept as they are
+    # each list of codes sorted, and its names in the same order. Nulls, empty values,
+    # single values and names without codes kept as they are; codes are sorted even
+    # without names, or with names that aren't one per code (kept as they are)
     columns = ["life_stage_code", "life_stage", "activity_code", "activity", "other"]
     rows = [
         ("J,A", "Juvenile,Adult", "S,R", "Spawning,Rearing (feeding or resting)", "x"),
@@ -46,6 +46,7 @@ def test_fiss_translation(con):
         ("J,A", None, None, None, "x"),
         (None, "Juvenile,Adult", None, None, "x"),
         ("J,A", "Juvenile", None, None, "x"),
+        ("A", "Adult", "S,R", "Spawning", "x"),
     ]
     make_source(con, rows, columns)
     translate.run(con, translate.sql_path(FISS).read_text(), FISS)
@@ -56,7 +57,8 @@ def test_fiss_translation(con):
         ("", "", "", "", ""),
         ("A,J", None, None, None, "x"),
         (None, "Juvenile,Adult", None, None, "x"),
-        ("J,A", "Juvenile", None, None, "x"),
+        ("A,J", "Juvenile", None, None, "x"),
+        ("A", "Adult", "R,S", "Spawning", "x"),
     ]
 
 
