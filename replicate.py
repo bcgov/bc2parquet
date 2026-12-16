@@ -2091,6 +2091,17 @@ def write_manifest(dest, manifest, now):
     dest.write_json(content, MANIFEST, sort_keys=False)
 
 
+def publish_schemas(dest):
+    """Write the schema files (SCHEMA_PATH) to dest, skipping those it already holds.
+    Returns the paths written. Runs call this while in alpha; from v1 the schemas are
+    published only on release (publish_layout.py)"""
+    written = []
+    for path in sorted(SCHEMA_PATH.glob("*.json")):
+        if dest.put_if_changed(path.read_bytes(), *SCHEMA_DIR, path.name):
+            written.append("/".join([*SCHEMA_DIR, path.name]))
+    return written
+
+
 def run(dest, config, tables=None, force=False, now=None, download=None, table_metadata=None):
     """Replicate due tables, returning {table: error message} for tables that failed.
 
@@ -2104,8 +2115,7 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     if unknown:
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
-    for path in sorted(SCHEMA_PATH.glob("*.json")):
-        dest.put_if_changed(path.read_bytes(), *SCHEMA_DIR, path.name)
+    publish_schemas(dest)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated

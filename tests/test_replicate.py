@@ -650,7 +650,7 @@ def test_change_log_tiles_outside_grid(dest, download):
 
 
 def test_tile_grid(dest, download):
-    # a run doesn't write the grid: tiles.py does, once per layout version
+    # a run doesn't write the grid: publish_layout.py does, once per layout version
     download.data = {TABLE: gdf([1], ["a"], geoms=[in_tile(100, 50)])}
     run(dest, download, tables=[TABLE])
     assert not dest.exists("tiles.parquet")
@@ -1282,6 +1282,22 @@ def test_schemas_not_rewritten(dest, download):
     assert obstore.head(dest.store, dest.key(*spec))["last_modified"] == before
     assert dest.put_if_changed(b"changed", *spec) is True
     assert dest.read_bytes(*spec) == b"changed"
+
+
+def test_publish_layout(dest):
+    # the schema files and the grid, each written only if it changed
+    import publish_layout
+
+    schemas = sorted(p.name for p in replicate.SCHEMA_PATH.glob("*.json"))
+    written = publish_layout.publish(dest)
+    assert written == [f"schema/v0/{name}" for name in schemas] + ["tiles.parquet"]
+    assert dest.read_bytes("tiles.parquet") == tiles.grid()
+    for name in schemas:
+        path = replicate.SCHEMA_PATH / name
+        assert dest.read_bytes(*replicate.SCHEMA_DIR, name) == path.read_bytes()
+    assert publish_layout.publish(dest) == []
+    dest.put(b"old", *replicate.SCHEMA_DIR, "layout.json")
+    assert publish_layout.publish(dest) == ["schema/v0/layout.json"]
 
 
 def test_layout():
