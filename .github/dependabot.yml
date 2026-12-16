@@ -6,8 +6,9 @@ updates:
       interval: "monthly"
     # update uv.lock only, not the lower bounds in pyproject.toml. The replicate jobs
     # run with uv.lock (uv sync --locked), so these updates change what replication
-    # runs with: check that bcdata, fit_changedetector, duckdb or pyarrow changes don't
-    # change the files written or the changes detected
+    # runs with. An update that changes the files written fails the tests
+    # (test_hashes_unchanged in tests/test_filesource.py): don't merge it unless the
+    # change is wanted, and expect the mirror to log changes for the tables affected
     versioning-strategy: "lockfile-only"
     # wait a week after a release: a compromised release is usually pulled by then,
     # and these updates run in jobs holding the mirror's write credentials

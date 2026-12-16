@@ -20,7 +20,7 @@ repos:
     -   id: pretty-format-json
         args: [--autofix, --no-sort-keys]
         # laid out by hand, short arrays and objects on one line; Quarto writes _freeze
-        exclude: ^(schemas/manifest\.schema\.json|docs/_freeze/.*)$
+        exclude: ^(schema/v0/manifest\.schema\.json|docs/_freeze/.*)$
 - repo: https://github.com/codespell-project/codespell
   rev: v2.4.2
   hooks:

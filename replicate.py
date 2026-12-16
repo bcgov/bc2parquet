@@ -4,7 +4,9 @@ For each table that is due (per its schedule and the last check recorded in the
 destination's manifest.json; a "manual" table only when named with --tables, after its
 initial load):
 
-1. download the whole table with bcdata.to_parquet to a temp file
+1. download the whole table to a temp file: a WFS table with bcdata.to_parquet, a
+   table from a file source (a zip) with filesource.to_parquet. A file source whose
+   ETag and options are those last recorded isn't downloaded (unchanged)
 2. compare its content_hash, and its catalogue metadata (description, comments,
    column descriptions, catalogue record), with the file at the destination
    (footer only)
@@ -25,8 +27,8 @@ AWS_SECRET_ACCESS_KEY and AWS_ENDPOINT_URL for S3 (plus AWS_ALLOW_HTTP=true for 
 plain http endpoint), or AZURE_STORAGE_ACCOUNT_NAME and AZURE_STORAGE_ACCOUNT_KEY
 for Azure.
 
-See README.md (in this folder) for the destination layout and the schema of the
-files written.
+schema/v0/layout.json (in this folder) lists the files written, with their schemas.
+See README.md for the rest.
 
 Exit codes:
     0  every due table was checked
@@ -92,10 +94,16 @@ PARQUET_COMPRESSION = {"compression": "zstd", "compression_level": ZSTD_LEVEL}
 
 # the mirror's index of tables, also the script's state (last check of each table)
 MANIFEST = "manifest.json"
-# the manifest's JSON Schema, published beside it
-MANIFEST_SCHEMA = "manifest.schema.json"
-MANIFEST_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / MANIFEST_SCHEMA
-MANIFEST_VERSION = 1
+# the mirror's layout (layout.json) and the schemas of its files, published at the
+# same path in the mirror. v0 while in alpha (as MANIFEST_VERSION): v1 at the first
+# release tag
+SCHEMA_DIR = ("schema", "v0")
+SCHEMA_PATH = Path(__file__).resolve().parent.joinpath(*SCHEMA_DIR)
+LAYOUT_PATH = SCHEMA_PATH / "layout.json"
+MANIFEST_SCHEMA_PATH = SCHEMA_PATH / "manifest.schema.json"
+CHANGES_SCHEMA = "changes.schema.json"
+CHANGES_SCHEMA_PATH = SCHEMA_PATH / CHANGES_SCHEMA
+MANIFEST_VERSION = 0  # alpha: 1 at the first release tag
 
 # Content-Type of uploaded files, by extension (object stores default to
 # application/octet-stream, which browsers download rather than display)
@@ -138,22 +146,18 @@ STATE_FIELDS = (
 # tell "config needs fixing" apart from "the check could not run"
 EXIT_PROBLEMS_FOUND = 3
 
-# a table's schedule: how long after a check it is due again. A "manual" table is
-# due only for its initial load, then when a run names it (--tables): never in a run
-# of all tables, even with --force, as a large WFS table would be downloaded whole
-SCHEDULES = {
-    "daily": timedelta(days=1),
-    "weekly": timedelta(days=7),
-    "monthly": timedelta(days=30),
-    "quarterly": timedelta(days=91),
-    "manual": None,
-}
-# scheduled runs start at about the same time each day, so a table checked a little
-# after the start of one run is still due at the start of the run one interval later
-SCHEDULE_TOLERANCE = timedelta(hours=12)
-# a weekly or monthly table may have a day (a day of the week, or of the month): it's
-# then due if not checked since that day began, in this time zone, whenever its last
-# check was
+# a table's schedule. A table is due if it hasn't been checked since its last
+# scheduled day began (day_start): every day, a day of the week (weekly), a day of the
+# month (monthly), or the 1st of January, April, July and October (quarterly). So a
+# table that misses its day is checked by the next run, and checks on other days (a
+# manual run, a retry) don't move it. A "manual" table is due only for its initial
+# load, then when a run names it (--tables): never in a run of all tables, even with
+# --force, as a large WFS table would be downloaded whole
+SCHEDULES = ("daily", "weekly", "monthly", "quarterly", "manual")
+# the day a weekly or monthly table is checked, unless it gives its own: so tables on
+# the same schedule are checked together, whenever each was first loaded
+DEFAULT_DAYS = {"weekly": "monday", "monthly": 1}
+# days begin at midnight in this time zone
 SCHEDULE_TIMEZONE = ZoneInfo("America/Vancouver")
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
@@ -329,8 +333,8 @@ def load_config(text=None, table_metadata=None):
     for table, fields in tables.items():
         if "source" in fields:
             schedule = fields["schedule"]
-            if "day" in fields:
-                schedule += f" ({fields['day']})"
+            if scheduled_day(fields) is not None:
+                schedule += f" ({scheduled_day(fields)})"
             schedules.setdefault(fields["source"], {})[table] = schedule
     for source, by_table in schedules.items():
         if len(set(by_table.values())) > 1:
@@ -545,27 +549,33 @@ def find_source_problems(config, manifest=None):
     return problems
 
 
+def scheduled_day(fields):
+    """A weekly or monthly table's day: its own, or DEFAULT_DAYS'. None for others"""
+    return fields.get("day", DEFAULT_DAYS.get(fields["schedule"]))
+
+
 def is_due(fields, entry, now):
     """True if the table has never been checked, or (a scheduled table) its last
-    successful check is older than its schedule: before its day last began, if it has
-    one"""
+    successful check was before its scheduled day last began"""
     if not entry or not entry.get("checked"):
         return True
     if fields["schedule"] == "manual":
         return False
-    checked = datetime.fromisoformat(entry["checked"])
-    if "day" in fields:
-        return checked < day_start(fields, now)
-    return now >= checked + SCHEDULES[fields["schedule"]] - SCHEDULE_TOLERANCE
+    return datetime.fromisoformat(entry["checked"]) < day_start(fields, now)
 
 
 def day_start(fields, now):
-    """The start (midnight in SCHEDULE_TIMEZONE) of the most recent occurrence of a
-    table's day, at or before now"""
+    """The start (midnight in SCHEDULE_TIMEZONE) of a scheduled table's most recent
+    scheduled day, at or before now"""
     today = now.astimezone(SCHEDULE_TIMEZONE).date()
-    day = fields["day"]
-    if fields["schedule"] == "weekly":
+    schedule = fields["schedule"]
+    day = scheduled_day(fields)
+    if schedule == "daily":
+        date = today
+    elif schedule == "weekly":
         date = today - timedelta(days=(today.weekday() - WEEKDAYS.index(day)) % 7)
+    elif schedule == "quarterly":
+        date = today.replace(month=(today.month - 1) // 3 * 3 + 1, day=1)
     elif today.day >= day:
         date = today.replace(day=day)
     else:
@@ -801,6 +811,33 @@ def count_duplicates(path, hash_columns):
         ).fetchall()[0][0]
 
 
+def check_unique(table, paths, keys):
+    """Raise DuplicateKeyError if records repeat the key's values: those of
+    hash_columns, or of the primary key. paths: one file, or a partitioned table's
+    files (checked together: keys must be unique across partitions)"""
+    columns = keys.hash_columns or [keys.column]
+    n_duplicates = count_duplicates(paths, columns)
+    if n_duplicates:
+        hint = (
+            " Add columns to hash_columns, or set allow_duplicates = true"
+            if keys.hash_columns
+            else ""
+        )
+        raise DuplicateKeyError(
+            f"{table}: {n_duplicates} records repeat the {columns} values of another record.{hint}"
+        )
+
+
+def add_column_changes(row, columns):
+    """Record schema_changes' result in a change log row. A column added or removed
+    changes the data, even if no value did"""
+    row["columns_added"] = columns["added"]
+    row["columns_removed"] = columns["removed"]
+    row["columns_retyped"] = json.dumps(columns["retyped"]) if columns["retyped"] else None
+    if columns["added"] or columns["removed"]:
+        row["data_changed"] = True
+
+
 def _hash_text(series):
     """A numeric column as text for hashing, the same whatever type bcdata inferred.
 
@@ -1030,13 +1067,24 @@ def diff_files(path_a, path_b, keys):
 # ---------------------------------------------------------------------------
 
 
+def list_of(arrow_type):
+    """A list type, its items named as parquet writes them (element)"""
+    return pyarrow.list_(pyarrow.field("element", arrow_type))
+
+
 def change_log_schema(key_type):
-    """Schema of a table's change log, given the arrow type of its key"""
+    """Schema of a table's change log, given the arrow type of its key. Described in
+    schema/v0/changes.schema.json: update it too"""
     string, count, flag = pyarrow.string(), pyarrow.int64(), pyarrow.bool_()
-    keys, strings = pyarrow.list_(key_type), pyarrow.list_(string)
+    keys, strings = list_of(key_type), list_of(string)
     return pyarrow.schema(
         [
-            ("_commit_timestamp", pyarrow.timestamp("s", tz="UTC")),
+            # the start of the run that found the change. The change happened at
+            # the source between the two downloads
+            # whole seconds (see run), in ms: parquet has no seconds unit
+            ("checked", pyarrow.timestamp("ms", tz="UTC")),
+            ("previous_downloaded", string),
+            ("current_downloaded", string),
             ("kind", string),  # initial | changed | metadata
             ("data_changed", flag),
             # catalogue metadata fields (METADATA_FIELDS) that differ from the
@@ -1049,8 +1097,6 @@ def change_log_schema(key_type):
             ("current_schema_hash", string),
             ("previous_feature_count", count),
             ("current_feature_count", count),
-            ("previous_downloaded", string),
-            ("current_downloaded", string),
             # records, not rows. Null for an initial load (nothing to compare with)
             ("inserted", count),
             ("deleted", count),
@@ -1063,7 +1109,7 @@ def change_log_schema(key_type):
             # where the changed records are: the number inserted, deleted and updated
             # in each tile (see TILE_SIZE) they touch. Null when no changed record has
             # a geometry
-            ("changed_tiles", pyarrow.list_(TILE_TYPE)),
+            ("changed_tiles", list_of(TILE_TYPE)),
             ("duplicate_keys_previous", keys),  # allow_duplicates only
             ("duplicate_keys_current", keys),
             ("columns_added", strings),
@@ -1155,7 +1201,7 @@ def tile_column(tiles):
 
 
 def _keys_as_strings(log_table):
-    string_keys = pyarrow.list_(pyarrow.string())
+    string_keys = list_of(pyarrow.string())
     for name in KEY_LIST_COLUMNS:
         i = log_table.schema.get_field_index(name)
         if i >= 0:
@@ -1291,11 +1337,14 @@ def _json_value(value):
     return value
 
 
+# change log columns left out of changes.json
+PER_RECORD_COLUMNS = (*KEY_LIST_COLUMNS, "changed_tiles")
+
+
 def change_summary(table, log_table):
     """The change log without its key lists and changed_tiles, as a JSON-serializable
     dict"""
-    per_record = {*KEY_LIST_COLUMNS, "changed_tiles"}
-    columns = [c for c in log_table.column_names if c not in per_record]
+    columns = [c for c in log_table.column_names if c not in PER_RECORD_COLUMNS]
     changes = []
     for row in log_table.select(columns).to_pylist():
         row = {k: _json_value(v) for k, v in row.items()}
@@ -1315,6 +1364,13 @@ class Download:
         self.sources = filesource.Sources(workdir)
         self.source_info = {}  # {source: source_info}, from one request per run
         self.definitions = {}  # {catalogue: table definition}, one lookup per run
+        self._wfs = None  # a bcdata BCWFS, made when first needed
+
+    @property
+    def wfs(self):
+        if self._wfs is None:
+            self._wfs = bcdata.wfs.BCWFS()
+        return self._wfs
 
     def __call__(self, table, out_path, partition=None):
         """Write the table (or one partition of a partitioned table: its source
@@ -1347,19 +1403,17 @@ class Download:
             table_definition=None if partition else self.table_definition(table),
         )
 
-    @staticmethod
-    def wfs_columns(table, fields):
+    def wfs_columns(self, table, fields):
         """The columns to download from the WFS: every column in its current schema but
         exclude_columns (so a column the source adds is still mirrored), or None for
         all"""
         exclude = fields.get("exclude_columns")
         if not exclude:
             return None
-        schema = bcdata.wfs.BCWFS().get_schema(table.upper())
+        schema = self.wfs.get_schema(table.upper())
         return [c.lower() for c in schema["properties"] if c.lower() not in exclude]
 
-    @staticmethod
-    def wfs_sortby(table, fields):
+    def wfs_sortby(self, table, fields):
         """For a table keyed on hash_columns, the sort for its download: the hash
         columns (not the geometry), then the table's request sort key. Records at the same place
         are written in the order they're downloaded, so this keeps their order (and the
@@ -1370,7 +1424,7 @@ class Download:
             return None
         # last, so the order is the same on every page (records may repeat the hash
         # columns' values, with allow_duplicates)
-        sort_key = bcdata.wfs.BCWFS().get_sortkey(table.upper()).upper()
+        sort_key = self.wfs.get_sortkey(table.upper()).upper()
         return ",".join(columns + ([sort_key] if sort_key not in columns else []))
 
     @staticmethod
@@ -1379,6 +1433,8 @@ class Download:
             "source_url": fields["source"],
             "source_etag": info.get("etag"),
             "source_last_modified": info.get("last_modified"),
+            # what wrote the file, as bcdata_version records it for WFS tables
+            "bc2parquet_commit": bc2parquet_commit(),
         }
 
     def table_definition(self, table):
@@ -1452,14 +1508,13 @@ def _checked(fields, entry, info):
     return (entry or {}).get("source_checked") == source_state(fields, info)
 
 
-def source_unchanged(dest, table, download):
+def source_unchanged(entry, table, download):
     """Whether a file source's ETag and the table's options are those its last check
-    recorded (the manifest's source_checked), so it needn't be downloaded"""
-    source_state = getattr(download, "source_state", None)
-    state = source_state(table) if source_state else None
+    recorded (source_checked in its manifest entry), so it needn't be downloaded"""
+    state = download.source_state(table)
     if not state or not state["source_etag"]:
         return False
-    return read_manifest(dest)["tables"].get(table, {}).get("source_checked") == state
+    return entry.get("source_checked") == state
 
 
 def run_order(config, tables):
@@ -1468,12 +1523,13 @@ def run_order(config, tables):
     return sorted(tables, key=lambda t: (config[t].get("source", ""), t))
 
 
-def replicate_table(dest, table, fields, now, download=None, table_metadata=None):
-    """Check one table and update the mirror, returning its new manifest fields"""
-    download = download or bcdata.to_parquet
+def replicate_table(dest, table, fields, now, download, table_metadata=None, before=None):
+    """Check one table and update the mirror, returning its new manifest fields.
+    download: a Download. before: the table's manifest entry (read_manifest), if any"""
+    before = before or {}
     keys = key_config(table, fields, table_metadata)
     if "partition_tables" in fields:
-        return replicate_partitioned(dest, table, fields, now, download, keys)
+        return replicate_partitioned(dest, table, fields, now, download, keys, before)
     with tempfile.TemporaryDirectory(prefix="bcdata_replicate_") as tmpdir:
         mirror = dest.read_footer(*mirror_parts(table))
         previous_meta = read_bcdata_metadata(mirror[0]) if mirror else None
@@ -1496,7 +1552,7 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             if trimmed:
                 upload_change_log(dest, table, change_log, tmpdir)
 
-        if previous_meta and not trimmed and source_unchanged(dest, table, download):
+        if previous_meta and not trimmed and source_unchanged(before, table, download):
             log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
             entry["status"] = "unchanged"
             return entry
@@ -1511,15 +1567,10 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
         ):
             entry["source_checked"] = download.source_state(table)
         # check every download, not only changed ones, so a key that stops being
-        # unique is reported the first time it happens
+        # unique is reported the first time it happens. (A primary key is checked as
+        # the file is written: by bcdata, or by filesource)
         if keys.hash_columns and not keys.allow_duplicates:
-            n_duplicates = count_duplicates(new_path, keys.hash_columns)
-            if n_duplicates:
-                raise DuplicateKeyError(
-                    f"{table}: {n_duplicates} records repeat the hash_columns values of "
-                    "another record. Add columns to hash_columns, or set "
-                    "allow_duplicates = true"
-                )
+            check_unique(table, new_path, keys)
 
         same_content = bool(previous_meta) and (
             previous_meta["content_hash"] == new_meta["content_hash"]
@@ -1569,14 +1620,9 @@ def replicate_table(dest, table, fields, now, download=None, table_metadata=None
             previous_path = os.path.join(tmpdir, "previous.parquet")
             dest.download(previous_path, *mirror_parts(table))
             row["kind"] = "changed"
-            columns = schema_changes(previous_path, new_path)
             summary = diff_files(previous_path, new_path, keys)
             row.update(summary)
-            row["columns_added"] = columns["added"]
-            row["columns_removed"] = columns["removed"]
-            row["columns_retyped"] = json.dumps(columns["retyped"]) if columns["retyped"] else None
-            if columns["added"] or columns["removed"]:
-                row["data_changed"] = True
+            add_column_changes(row, schema_changes(previous_path, new_path))
             counts = {k: summary[k] for k in ("inserted", "deleted", "updated", "duplicates")}
             log.info(f"{table}: changed {counts}")
 
@@ -1613,7 +1659,7 @@ def bc2parquet_commit():
 def change_row(now, keys, rekeyed, previous_meta, new_meta, metadata_changed):
     """A change log row's fields describing the check, its key and the two versions"""
     row = {
-        "_commit_timestamp": now,
+        "checked": now,
         "rekeyed": rekeyed,
         "key_column": keys.column,
         "key_generated": bool(keys.hash_columns),
@@ -1656,7 +1702,7 @@ def drop_last_change(dest, table, tmpdir):
     change_log = read_change_log(dest, table, os.path.join(tmpdir, "change_log_previous.parquet"))
     last = change_log.slice(change_log.num_rows - 1).to_pylist()[0]
     log.warning(
-        f"{table}: dropping the change logged at {last['_commit_timestamp'].isoformat()}, "
+        f"{table}: dropping the change logged at {last['checked'].isoformat()}, "
         "its mirror file was never uploaded"
     )
     return change_log.slice(0, change_log.num_rows - 1)
@@ -1910,7 +1956,7 @@ def check_partition_schemas(table, paths):
         )
 
 
-def replicate_partitioned(dest, table, fields, now, download, keys):
+def replicate_partitioned(dest, table, fields, now, download, keys, before):
     """Check a partitioned table and update the mirror, returning its new manifest
     fields.
 
@@ -1933,18 +1979,18 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         result["source_url"] = fields["source"]
         # the catalogue record describes the table in the manifest only (not in the
         # partitions' footers). A failed lookup keeps the manifest's fields
-        definition = getattr(download, "table_definition", lambda t: None)(table)
+        definition = download.table_definition(table)
         if definition and definition.get("catalogue"):
             result.update(catalogue_fields(definition["catalogue"]))
         else:
-            previous = read_manifest(dest)["tables"].get(table, {}) if "catalogue" in fields else {}
+            previous = before if "catalogue" in fields else {}
             result.update({k: previous.get(k) for k in catalogue_fields(None)})
 
         log_footer = dest.read_footer(*change_log_parts(table))
         change = last_change(log_footer[0]) if log_footer else None
         unpublished = unpublished_partitions(change, mirror)
 
-        if mirror and not unpublished and source_unchanged(dest, table, download):
+        if mirror and not unpublished and source_unchanged(before, table, download):
             log.info(f"{table}: source unchanged ({previous_meta['feature_count']} features)")
             result["status"] = "unchanged"
             return result
@@ -1966,14 +2012,8 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
         new_meta = partitioned_state(new_parts)
         result["source_checked"] = download.source_state(table)
         # keys must be unique across partitions, not just within each
-        key_columns = keys.hash_columns or [keys.column]
         if not keys.allow_duplicates:
-            n_duplicates = count_duplicates(list(new.values()), key_columns)
-            if n_duplicates:
-                raise DuplicateKeyError(
-                    f"{table}: {n_duplicates} records repeat the {key_columns} values of "
-                    "another record"
-                )
+            check_unique(table, list(new.values()), keys)
 
         def upload_partitions(changed):
             uploaded = dict(mirror)
@@ -2029,11 +2069,7 @@ def replicate_partitioned(dest, table, fields, now, download, keys):
             row["kind"] = "changed"
             summary, changed, columns = diff_partitions(table, dest, mirror, new, keys, tmpdir)
             row.update(summary)
-            row["columns_added"] = columns["added"]
-            row["columns_removed"] = columns["removed"]
-            row["columns_retyped"] = json.dumps(columns["retyped"]) if columns["retyped"] else None
-            if columns["added"] or columns["removed"]:
-                row["data_changed"] = True
+            add_column_changes(row, columns)
             row["partitions_added"] = sorted(set(new) - set(mirror))
             row["partitions_removed"] = sorted(set(mirror) - set(new))
             row["partitions_changed"] = sorted(set(changed) & set(mirror) & set(new))
@@ -2109,14 +2145,15 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
     tables: the tables to check if due (default: all). A manual table is due when
     named here. force: check scheduled tables even if not due (not manual tables)
     """
-    # whole seconds, as the change log stores _commit_timestamp
+    # whole seconds, as the change log stores checked
     now = (now or datetime.now(tz=UTC)).replace(microsecond=0)
     selected = tables or sorted(config)
     unknown = sorted(set(selected) - set(config))
     if unknown:
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
-    dest.put(MANIFEST_SCHEMA_PATH.read_bytes(), MANIFEST_SCHEMA)
+    for path in sorted(SCHEMA_PATH.glob("*.json")):
+        dest.put(path.read_bytes(), *SCHEMA_DIR, path.name)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated
@@ -2153,10 +2190,13 @@ def _run_tables(dest, config, due, manifest, now, download, table_metadata):
     for table in due:
         # merge, so an unchanged check keeps the mirror file's fields and the time
         # of the last change
-        entry = {**entries.get(table, {}), "replicated": True}
+        before = entries.get(table, {})
+        entry = {**before, "replicated": True}
         try:
             entry.update(
-                _replicate_with_retry(dest, table, config[table], now, download, table_metadata)
+                _replicate_with_retry(
+                    dest, table, config[table], now, download, table_metadata, before
+                )
             )
             entry.pop("last_failure", None)
         except Exception as e:
@@ -2173,14 +2213,14 @@ def _run_tables(dest, config, due, manifest, now, download, table_metadata):
     return failures
 
 
-def _replicate_with_retry(dest, table, fields, now, download, table_metadata):
+def _replicate_with_retry(dest, table, fields, now, download, table_metadata, before):
     """replicate_table, retried once if the download fails its consistency check"""
     try:
-        return replicate_table(dest, table, fields, now, download, table_metadata)
+        return replicate_table(dest, table, fields, now, download, table_metadata, before)
     except DownloadCheckError as e:
         # the source was probably edited during the download
         log.warning(f"{table}: {e} - retrying")
-        return replicate_table(dest, table, fields, now, download, table_metadata)
+        return replicate_table(dest, table, fields, now, download, table_metadata, before)
 
 
 def write_report(failures, path):

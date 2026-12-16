@@ -8,8 +8,8 @@
   "additionalProperties": false,
   "properties": {
     "manifest_version": {
-      "description": "Format version of this file. The script refuses to update a manifest of another version.",
-      "const": 1
+      "description": "Format version of this file. The script refuses to update a manifest of another version. 0 while bc2parquet is in alpha: the format can change without a new version.",
+      "const": 0
     },
     "updated": {
       "description": "When the manifest was last written.",

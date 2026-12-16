@@ -351,7 +351,7 @@ reads the whole of the columns it uses.
 ### Changes
 
 Each table's change log, `changes.parquet` in its folder, has a row for each check that
-found a change: when (`_commit_timestamp`, in UTC), the number of records inserted,
+found a change: when it was found (`checked`, in UTC), the number of records inserted,
 deleted and updated, and the keys of those records (`inserted_keys`, `deleted_keys`,
 `updated_keys`). Here, the mineral tenures
 (`whse_mineral_tenure.mta_acquired_tenure_svw`, keyed on `tenure_number_id`):
@@ -364,7 +364,7 @@ deleted and updated, and the keys of those records (`inserted_keys`, `deleted_ke
 tenures = table_url("whse_mineral_tenure.mta_acquired_tenure_svw")
 changes = f"{MIRROR}/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet"
 
-pandas.read_parquet(changes, columns=["_commit_timestamp", "kind", "inserted", "deleted", "updated"])
+pandas.read_parquet(changes, columns=["checked", "kind", "inserted", "deleted", "updated"])
 ```
 
 #### R
@@ -374,7 +374,7 @@ tenures <- table_url("whse_mineral_tenure.mta_acquired_tenure_svw")
 changes <- sprintf("%s/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet", mirror)
 
 parquet_tbl(changes) |>
-  select(`_commit_timestamp`, kind, inserted, deleted, updated) |>
+  select(`checked`, kind, inserted, deleted, updated) |>
   collect()
 ```
 
@@ -382,9 +382,9 @@ parquet_tbl(changes) |>
 
 ```{sql}
 --| connection: sql
-SELECT _commit_timestamp, kind, inserted, deleted, updated
+SELECT checked, kind, inserted, deleted, updated
 FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet'
-ORDER BY _commit_timestamp
+ORDER BY checked
 ```
 
 :::
@@ -396,8 +396,8 @@ The current version of the records inserted or updated since a date:
 #### Python
 
 ```{python}
-log = pandas.read_parquet(changes, columns=["_commit_timestamp", "inserted_keys", "updated_keys"])
-since = log[log._commit_timestamp >= pandas.Timestamp("2026-12-01", tz="UTC")]
+log = pandas.read_parquet(changes, columns=["checked", "inserted_keys", "updated_keys"])
+since = log[log.checked >= pandas.Timestamp("2026-12-01", tz="UTC")]
 keys = pandas.concat([since.inserted_keys, since.updated_keys]).explode().dropna().unique().tolist()
 
 changed = geopandas.read_parquet(
@@ -413,7 +413,7 @@ changed.head()
 
 ```{r}
 log <- parquet_tbl(changes) |>
-  filter(`_commit_timestamp` >= "2026-12-01") |>
+  filter(`checked` >= "2026-12-01") |>
   select(inserted_keys, updated_keys) |>
   collect()
 keys <- unique(unlist(c(log$inserted_keys, log$updated_keys)))
@@ -435,7 +435,7 @@ FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_ac
 WHERE tenure_number_id IN (
     SELECT unnest(list_concat(inserted_keys, updated_keys))
     FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet'
-    WHERE _commit_timestamp >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
+    WHERE checked >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
 )
 ```
 
