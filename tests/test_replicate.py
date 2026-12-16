@@ -1300,6 +1300,17 @@ def test_publish_layout(dest):
     assert publish_layout.publish(dest) == ["schema/v0/layout.json"]
 
 
+def test_publish_layout_other_version(dest):
+    # a destination with a manifest of another version gets nothing
+    import publish_layout
+
+    dest.write_json({"manifest_version": 99, "tables": {}}, replicate.MANIFEST)
+    with pytest.raises(ValueError, match="manifest_version 99"):
+        publish_layout.publish(dest)
+    assert not dest.exists("tiles.parquet")
+    assert not dest.exists(*replicate.SCHEMA_DIR, "layout.json")
+
+
 def test_layout():
     from conftest import LAYOUT, check_path
 

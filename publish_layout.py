@@ -10,11 +10,16 @@ The destination is --dest, or the BC2PARQUET_DEST environment variable, as for
 replicate.py. Run it when releasing a layout version (see docs/releasing.md), or to
 publish schema changes before the next run. While in alpha, runs also publish the
 schema files, but never tiles.parquet.
+
+The layout version is replicate.SCHEMA_DIR's (eg schema/v0), with manifest_version
+replicate.MANIFEST_VERSION. If the destination has a manifest of another version (eg
+it hasn't been migrated yet), nothing is written.
 """
 
 import argparse
 import logging
 import os
+import sys
 
 import replicate
 import tiles
@@ -22,9 +27,21 @@ import tiles
 log = logging.getLogger("publish_layout")
 
 
+def layout_version():
+    """The layout version this code writes, eg: schema/v0 (manifest_version 0)"""
+    return f"{'/'.join(replicate.SCHEMA_DIR)} (manifest_version {replicate.MANIFEST_VERSION})"
+
+
 def publish(dest):
     """Write the schema files and the tile grid to dest (a replicate.Destination),
-    skipping those it already holds. Returns the paths written"""
+    skipping those it already holds. Returns the paths written. Raises ValueError,
+    writing nothing, if dest has a manifest of another version"""
+    found = dest.read_json(replicate.MANIFEST).get("manifest_version", replicate.MANIFEST_VERSION)
+    if found != replicate.MANIFEST_VERSION:
+        raise ValueError(
+            f"{dest.url(replicate.MANIFEST)} has manifest_version {found}, this code "
+            f"publishes {layout_version()}: migrate or rebuild the destination first"
+        )
     written = replicate.publish_schemas(dest)
     if tiles.publish(dest):
         written.append(tiles.FILE)
@@ -42,7 +59,13 @@ def main():
     logging.basicConfig(level=logging.INFO, format=replicate.LOG_FORMAT)
     if not args.dest:
         parser.error(f"no destination: use --dest or set ${replicate.DEST_ENV}")
-    written = publish(replicate.Destination(args.dest))
+    dest = replicate.Destination(args.dest)
+    log.info(f"publishing layout {layout_version()} to {dest.uri}")
+    try:
+        written = publish(dest)
+    except ValueError as e:
+        log.error(e)
+        sys.exit(1)
     for path in written:
         log.info(f"{path} written")
     log.info(f"{len(written)} files written, the rest unchanged")
