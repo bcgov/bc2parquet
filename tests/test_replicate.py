@@ -571,7 +571,7 @@ def test_modified_geometry_is_update(dest, download):
 
 def tile(column, row, inserted=0, deleted=0, updated=0):
     return {
-        "tile": row * 175 + column,
+        "tile": row * 100 * 100_000 + column * 100,
         "inserted": inserted,
         "deleted": deleted,
         "updated": updated,
@@ -649,16 +649,20 @@ def test_change_log_tiles_outside_grid(dest, download):
 
 
 def test_tile_grid(dest, download):
-    # each run writes the grid: a tile's id is row * 175 + column from the origin
+    # each run writes the grid: a tile's id is its lower-left corner in 100 m cells from
+    # the origin, row * 100000 + column
     download.data = {TABLE: gdf([1], ["a"], geoms=[in_tile(100, 50)])}
     run(dest, download, tables=[TABLE])
     tiles = gpd.read_parquet(io.BytesIO(dest.read_bytes("tiles.parquet")))
     assert tiles.crs.to_epsg() == 3005
     assert len(tiles) == 175 * 158
-    assert tiles.tile.tolist() == list(range(175 * 158))
+    assert tiles.tile.is_monotonic_increasing
     by_id = tiles.set_index("tile").geometry
     assert by_id[0].bounds == (159587.5, 173787.5, 169587.5, 183787.5)
-    assert by_id[50 * 175 + 100].contains(in_tile(100, 50))
+    assert by_id[500_010_000].contains(in_tile(100, 50))  # row 5000, column 10000
+    for tile, geometry in by_id.items():
+        x, y = 159587.5 + (tile % 100_000) * 100, 173787.5 + (tile // 100_000) * 100
+        assert geometry.bounds[:2] == (x, y)
     assert tiles.total_bounds.tolist() == [159587.5, 173787.5, 1909587.5, 1753787.5]
 
 

@@ -282,7 +282,7 @@
               }
             }
           },
-          "x-arrow-type": "list<element: struct<tile: int32, inserted: int64, deleted: int64, updated: int64>>"
+          "x-arrow-type": "list<element: struct<tile: int64, inserted: int64, deleted: int64, updated: int64>>"
         },
         "duplicate_keys_previous": {
           "description": "Keys repeated in the previous file (allow_duplicates only). Only in changes.parquet.",

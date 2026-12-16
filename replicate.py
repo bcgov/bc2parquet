@@ -1174,25 +1174,30 @@ KEY_LIST_COLUMNS = (
 # so they line up with the Hectares BC 100 m grid and the provincial hectare rasters
 # (eg castor, FAIB). The grid is TILE_COLUMNS by TILE_ROWS tiles, covering both the
 # Hectares BC extent (to 1,881,187.5, 1,748,187.5) and bcdata.parquet.BC_BOUNDS (to
-# 1,900,000, 1,750,000). A tile's id counts from the origin, row by row: row *
-# TILE_COLUMNS + column, from 0. TILES, in the mirror's root, holds each tile's id
-# and polygon
+# 1,900,000, 1,750,000). A tile's id is its lower-left corner, in 100 m (Hectares BC)
+# cells from the origin: row * TILE_ID_ROW + column, so ids don't depend on the tile
+# size or the grid's extent. Readers needn't decode them: TILES, in the mirror's root,
+# holds each tile's id and polygon
 TILE_SIZE = 10_000
 TILE_ORIGIN = (159587.5, 173787.5)
 TILE_COLUMNS = 175
 TILE_ROWS = 158
+TILE_CELL = 100  # the Hectares BC cell size a tile id counts in
+TILE_ID_ROW = 100_000  # a tile id's row multiplier: more cells than any row holds
 TILE_CRS = "EPSG:3005"
 TILES = "tiles.parquet"
 CHANGE_KINDS = ("inserted", "deleted", "updated")
 TILE_TYPE = pyarrow.struct(
-    [("tile", pyarrow.int32())] + [(c, pyarrow.int64()) for c in CHANGE_KINDS]
+    [("tile", pyarrow.int64())] + [(c, pyarrow.int64()) for c in CHANGE_KINDS]
 )
 
 
 def tile_id(column, row):
-    """The id of the tile at (column, row) from TILE_ORIGIN, or None outside the grid"""
+    """The id of the tile at (column, row) of the grid, or None outside it: its
+    lower-left corner in 100 m cells from TILE_ORIGIN, row * TILE_ID_ROW + column"""
     if 0 <= column < TILE_COLUMNS and 0 <= row < TILE_ROWS:
-        return row * TILE_COLUMNS + column
+        cells = TILE_SIZE // TILE_CELL
+        return row * cells * TILE_ID_ROW + column * cells
     return None
 
 
@@ -1215,17 +1220,18 @@ def tile_column(tiles):
 def tile_grid():
     """The tile grid as GeoParquet bytes: each tile's id ("tile") and polygon
     ("geometry", EPSG:3005), in id order"""
-    ids = numpy.arange(TILE_COLUMNS * TILE_ROWS, dtype=numpy.int32)
+    rows, columns = numpy.divmod(numpy.arange(TILE_COLUMNS * TILE_ROWS), TILE_COLUMNS)
+    ids = numpy.array([tile_id(c, r) for c, r in zip(columns, rows)], dtype=numpy.int64)
     x0, y0 = TILE_ORIGIN
-    xs = x0 + (ids % TILE_COLUMNS) * TILE_SIZE
-    ys = y0 + (ids // TILE_COLUMNS) * TILE_SIZE
+    xs = x0 + columns * TILE_SIZE
+    ys = y0 + rows * TILE_SIZE
     boxes = shapely.box(xs, ys, xs + TILE_SIZE, ys + TILE_SIZE)
     crs_json = pyproj.CRS.from_user_input(TILE_CRS).to_json_dict()
     bbox = (x0, y0, x0 + TILE_COLUMNS * TILE_SIZE, y0 + TILE_ROWS * TILE_SIZE)
     geo = filesource._geo_metadata(crs_json, ["Polygon"], bbox)
     geometry_type = ga.wkb().with_crs(json.dumps(crs_json))
     schema = pyarrow.schema(
-        [("tile", pyarrow.int32()), ("geometry", geometry_type)],
+        [("tile", pyarrow.int64()), ("geometry", geometry_type)],
         metadata={"geo": json.dumps(geo)},
     )
     table = pyarrow.table(

@@ -114,8 +114,9 @@ In the mirror's root: the 10 km tiles the change logs count changed records in
 (`changed_tiles`), as GeoParquet: each tile's id (`tile`) and square (`geometry`,
 EPSG:3005). The tiles are 175 columns by 158 rows from the origin of the province's
 [raster standard](https://www2.gov.bc.ca/assets/gov/environment/natural-resource-stewardship/nr-laws-policy/risc/raster_standard.pdf)
-(159587.5, 173787.5), so they align with the Hectares BC 100 m grid. A tile's id counts
-from the origin, row by row: `row * 175 + column`, from 0.
+(159587.5, 173787.5), so they align with the Hectares BC 100 m grid. Join on `tile` to
+map `changed_tiles`. A tile's id is its lower-left corner in 100 m cells from that
+origin, `row * 100000 + column`, so it doesn't depend on the tile size.
 
 ## Finding changed records
 
