@@ -35,8 +35,13 @@
     },
     {
       "path": "tiles.parquet",
-      "description": "The 10 km tiles the change logs count changed records in (changed_tiles): GeoParquet 2.0, each tile's id (tile, int64) and square (geometry, EPSG:3005). The tiles are 175 columns by 158 rows from the origin of the province's raster standard (159587.5, 173787.5), so they align with the Hectares BC 100 m grid. A tile's id is its lower-left corner in 100 m cells from that origin: row * 100000 + column, so x = 159587.5 + (tile % 100000) * 100 and y = 173787.5 + (tile // 100000) * 100.",
+      "description": "The tiles the change logs count changed records in (changed_tiles), as tiles.json specifies them: GeoParquet 2.0, each tile's id (tile, int64) and square (geometry, EPSG:3005).",
       "format": "parquet"
+    },
+    {
+      "path": "schema/v0/tiles.json",
+      "description": "The tile grid tiles.parquet holds: its CRS, origin, tile size, columns and rows, and how a tile's id encodes its lower-left corner.",
+      "format": "json"
     },
     {
       "path": "schema/v0/layout.json",

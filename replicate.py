@@ -682,6 +682,17 @@ class Destination:
     def read_bytes(self, *parts):
         return bytes(obstore.get(self.store, self.key(*parts)).bytes())
 
+    def put_if_changed(self, data, *parts):
+        """Write bytes unless the file already holds them: a rewrite would add an object
+        version to a versioned bucket. Returns whether it wrote"""
+        try:
+            if self.read_bytes(*parts) == data:
+                return False
+        except FileNotFoundError:
+            pass
+        self.put(data, *parts)
+        return True
+
     def read_json(self, *parts):
         try:
             return json.loads(self.read_bytes(*parts).decode("utf-8"))
@@ -1109,7 +1120,7 @@ def change_log_schema(key_type):
             ("deleted_keys", keys),
             ("updated_keys", keys),
             # where the changed records are: the number inserted, deleted and updated
-            # in each tile (see TILE_SIZE) they touch. Null when no changed record has
+            # in each tile (see schema/v0/tiles.json) they touch. Null when no changed record has
             # a geometry
             ("changed_tiles", list_of(TILE_TYPE)),
             ("duplicate_keys_previous", keys),  # allow_duplicates only
@@ -1169,22 +1180,24 @@ KEY_LIST_COLUMNS = (
 )
 
 
-# Change logs count changed records in tiles: TILE_SIZE squares in TILE_CRS, from
-# TILE_ORIGIN, the common raster cell origin of the province's raster standard (2008),
-# so they line up with the Hectares BC 100 m grid and the provincial hectare rasters
-# (eg castor, FAIB). The grid is TILE_COLUMNS by TILE_ROWS tiles, covering both the
-# Hectares BC extent (to 1,881,187.5, 1,748,187.5) and bcdata.parquet.BC_BOUNDS (to
-# 1,900,000, 1,750,000). A tile's id is its lower-left corner, in 100 m (Hectares BC)
-# cells from the origin: row * TILE_ID_ROW + column, so ids don't depend on the tile
-# size or the grid's extent. Readers needn't decode them: TILES, in the mirror's root,
-# holds each tile's id and polygon
-TILE_SIZE = 10_000
-TILE_ORIGIN = (159587.5, 173787.5)
-TILE_COLUMNS = 175
-TILE_ROWS = 158
-TILE_CELL = 100  # the Hectares BC cell size a tile id counts in
-TILE_ID_ROW = 100_000  # a tile id's row multiplier: more cells than any row holds
-TILE_CRS = "EPSG:3005"
+# Change logs count changed records in tiles, the grid schema/v0/tiles.json specifies:
+# TILE_SIZE squares in TILE_CRS from TILE_ORIGIN, the common raster cell origin of the
+# province's raster standard (2008), so they line up with the Hectares BC 100 m grid and
+# the provincial hectare rasters (eg castor, FAIB). The grid is TILE_COLUMNS by
+# TILE_ROWS tiles, covering both the Hectares BC extent (to 1,881,187.5, 1,748,187.5)
+# and bcdata.parquet.BC_BOUNDS (to 1,900,000, 1,750,000). A tile's id is its lower-left
+# corner in TILE_CELL (Hectares BC) cells from the origin: row * TILE_ID_ROW + column, so
+# ids don't depend on the tile size or the grid's extent. Readers needn't decode them:
+# TILES, in the mirror's root, holds each tile's id and polygon
+TILES_SPEC_PATH = SCHEMA_PATH / "tiles.json"
+_tiles_spec = json.loads(TILES_SPEC_PATH.read_text())
+TILE_SIZE = _tiles_spec["size"]
+TILE_ORIGIN = tuple(_tiles_spec["origin"])
+TILE_COLUMNS = _tiles_spec["columns"]
+TILE_ROWS = _tiles_spec["rows"]
+TILE_CELL = _tiles_spec["id"]["cell_size"]
+TILE_ID_ROW = _tiles_spec["id"]["row_multiplier"]
+TILE_CRS = _tiles_spec["crs"]
 TILES = "tiles.parquet"
 CHANGE_KINDS = ("inserted", "deleted", "updated")
 TILE_TYPE = pyarrow.struct(
@@ -2195,8 +2208,8 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
     for path in sorted(SCHEMA_PATH.glob("*.json")):
-        dest.put(path.read_bytes(), *SCHEMA_DIR, path.name)
-    dest.put(tile_grid(), TILES)
+        dest.put_if_changed(path.read_bytes(), *SCHEMA_DIR, path.name)
+    dest.put_if_changed(tile_grid(), TILES)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated

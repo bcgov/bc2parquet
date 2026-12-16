@@ -1261,8 +1261,22 @@ def test_schemas_published(dest, download):
         replicate.LAYOUT_PATH,
         replicate.MANIFEST_SCHEMA_PATH,
         replicate.CHANGES_SCHEMA_PATH,
+        replicate.TILES_SPEC_PATH,
     ):
         assert dest.read_bytes(*replicate.SCHEMA_DIR, path.name) == path.read_bytes()
+
+
+def test_schemas_not_rewritten(dest, download):
+    # unchanged files aren't written again: each write adds a version in a versioned bucket
+    download.data = {TABLE: gdf([1], ["a"])}
+    run(dest, download, tables=[TABLE])
+    files = [(*replicate.SCHEMA_DIR, "tiles.json"), ("tiles.parquet",)]
+    before = [obstore.head(dest.store, dest.key(*f))["last_modified"] for f in files]
+    assert dest.put_if_changed(dest.read_bytes("tiles.parquet"), "tiles.parquet") is False
+    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
+    assert [obstore.head(dest.store, dest.key(*f))["last_modified"] for f in files] == before
+    assert dest.put_if_changed(b"changed", "tiles.parquet") is True
+    assert dest.read_bytes("tiles.parquet") == b"changed"
 
 
 def test_layout():
