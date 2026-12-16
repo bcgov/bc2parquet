@@ -13,8 +13,13 @@ GeoParquet, following the
 - lowercase column names, geometry in `geometry`, EPSG:3005 (BC Albers)
 - rows sorted along a Hilbert curve, in row groups of up to 50,000 rows, zstd compressed
 - a table without a geometry (eg a code table) is plain Parquet
-- file sources leave out the columns a geodatabase derives from the geometry (eg `Shape_Area`,
-  or `geometry_area` and `geometry_len` in BCGW exports)
+- columns derived from the geometry are left out: compute them from the geometry (eg
+  `ST_Area`, `ST_Length`, or `geometry.area` and `.length` in geopandas). That's the
+  BCGW's `feature_area_sqm` and `feature_length_m` in every table, the columns a
+  geodatabase derives from the geometry in file sources (eg `Shape_Area`, or
+  `geometry_area` and `geometry_len` in BCGW exports), and a few others named in
+  `replication.toml` (eg FTEN's `feature_area`). Columns recorded or kept by the source's
+  own model (eg the Freshwater Atlas's `area_ha` and `length_metre`) are kept
 
 For GDAL (eg QGIS, ogr2ogr), an integer primary key is set as the FID, and the table and
 column comments are in GDAL's metadata keys. With `ogr2ogr` to PostgreSQL, column comments

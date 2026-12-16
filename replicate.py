@@ -1357,13 +1357,13 @@ class Download:
 
     def wfs_columns(self, table, fields):
         """The columns to download from the WFS: every column in its current schema but
-        exclude_columns (so a column the source adds is still mirrored), or None for
-        all"""
-        exclude = fields.get("exclude_columns")
-        if not exclude:
-            return None
-        schema = self.wfs.get_schema(table.upper())
-        return [c.lower() for c in schema["properties"] if c.lower() not in exclude]
+        exclude_columns and the columns the BCGW derives from the geometry
+        (filesource.FEATURE_GEOMETRY_DERIVED), so a column the source adds is still
+        mirrored. None for all"""
+        exclude = set(fields.get("exclude_columns", [])) | set(filesource.FEATURE_GEOMETRY_DERIVED)
+        names = [c.lower() for c in self.wfs.get_schema(table.upper())["properties"]]
+        columns = [c for c in names if c not in exclude]
+        return None if columns == names else columns
 
     def wfs_sortby(self, table, fields):
         """For a table keyed on hash_columns, the sort for its download: the hash

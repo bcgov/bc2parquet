@@ -436,14 +436,25 @@ def test_regenerated_id_is_a_change(dest, download):
 
 
 def test_download_wfs_options(tmp_path, monkeypatch):
-    # columns: every column in the WFS schema but exclude_columns, so a column the
-    # source adds later is still downloaded (without exclude_columns, every column:
-    # None). sortby: a hash_columns table is sorted by them (not the geometry), then
-    # its sort key (otherwise bcdata's sort: None)
+    # columns: every column in the WFS schema but exclude_columns and the BCGW's
+    # feature_area_sqm and feature_length_m, so a column the source adds later is
+    # still downloaded (when none is left out, every column: None). sortby: a
+    # hash_columns table is sorted by them (not the geometry), then its sort key
+    # (otherwise bcdata's sort: None)
     class WFS:
         def get_schema(self, table):
-            assert table == TABLE.upper()
-            return {"properties": {"ID": "decimal", "OBJECTID": "decimal", "NEW": "string"}}
+            if table == TABLE.upper():
+                return {
+                    "properties": {
+                        "ID": "decimal",
+                        "OBJECTID": "decimal",
+                        "NEW": "string",
+                        "FEATURE_AREA_SQM": "decimal",
+                        "FEATURE_LENGTH_M": "decimal",
+                    }
+                }
+            assert table == HASHED.upper()
+            return {"properties": {"NAME": "string", "OBJECTID": "decimal"}}
 
         def get_sortkey(self, table):
             assert table == HASHED.upper()
