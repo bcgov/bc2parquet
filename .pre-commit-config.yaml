@@ -1,3 +1,5 @@
+# written by Quarto when it renders the docs
+exclude: ^docs/_freeze/
 repos:
 - repo: https://github.com/astral-sh/uv-pre-commit
   rev: 0.12.15
