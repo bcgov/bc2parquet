@@ -7,9 +7,8 @@ from the destination's (a rewrite would add an object version to a versioned buc
     python publish_layout.py --dest s3://bucket/prefix
 
 The destination is --dest, or the BC2PARQUET_DEST environment variable, as for
-replicate.py. Run it when releasing a layout version (see docs/releasing.md), or to
-publish schema changes before the next run. While in alpha, runs also publish the
-schema files, but never tiles.parquet.
+replicate.py. Runs don't publish the layout: run this when releasing a layout version
+(see docs/releasing.md), or, while in alpha, after merging a change to the schemas.
 
 The layout version is replicate.SCHEMA_DIR's (eg schema/v0), with manifest_version
 replicate.MANIFEST_VERSION. If the destination has a manifest of another version (eg
@@ -32,6 +31,16 @@ def layout_version():
     return f"{'/'.join(replicate.SCHEMA_DIR)} (manifest_version {replicate.MANIFEST_VERSION})"
 
 
+def publish_schemas(dest):
+    """Write the schema files (replicate.SCHEMA_PATH) to dest, skipping those it
+    already holds. Returns the paths written"""
+    written = []
+    for path in sorted(replicate.SCHEMA_PATH.glob("*.json")):
+        if dest.put_if_changed(path.read_bytes(), *replicate.SCHEMA_DIR, path.name):
+            written.append("/".join([*replicate.SCHEMA_DIR, path.name]))
+    return written
+
+
 def publish(dest):
     """Write the schema files and the tile grid to dest (a replicate.Destination),
     skipping those it already holds. Returns the paths written. Raises ValueError,
@@ -42,7 +51,7 @@ def publish(dest):
             f"{dest.url(replicate.MANIFEST)} has manifest_version {found}, this code "
             f"publishes {layout_version()}: migrate or rebuild the destination first"
         )
-    written = replicate.publish_schemas(dest)
+    written = publish_schemas(dest)
     if tiles.publish(dest):
         written.append(tiles.FILE)
     return written

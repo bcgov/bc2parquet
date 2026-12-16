@@ -1259,29 +1259,12 @@ def test_manifest_schema():
             check_manifest(manifest(bad))
 
 
-def test_schemas_published(dest, download):
+def test_runs_dont_publish_layout(dest, download):
+    # the schema files and the grid are written by publish_layout.py, not by runs
     download.data = {TABLE: gdf([1], ["a"])}
     run(dest, download, tables=[TABLE])
-    for path in (
-        replicate.LAYOUT_PATH,
-        replicate.MANIFEST_SCHEMA_PATH,
-        replicate.CHANGES_SCHEMA_PATH,
-        tiles.SPEC_PATH,
-    ):
-        assert dest.read_bytes(*replicate.SCHEMA_DIR, path.name) == path.read_bytes()
-
-
-def test_schemas_not_rewritten(dest, download):
-    # unchanged files aren't written again: each write adds a version in a versioned bucket
-    download.data = {TABLE: gdf([1], ["a"])}
-    run(dest, download, tables=[TABLE])
-    spec = (*replicate.SCHEMA_DIR, "tiles.json")
-    before = obstore.head(dest.store, dest.key(*spec))["last_modified"]
-    assert dest.put_if_changed(dest.read_bytes(*spec), *spec) is False
-    run(dest, download, now=NOW + timedelta(days=7), tables=[TABLE])
-    assert obstore.head(dest.store, dest.key(*spec))["last_modified"] == before
-    assert dest.put_if_changed(b"changed", *spec) is True
-    assert dest.read_bytes(*spec) == b"changed"
+    assert dest.list(*replicate.SCHEMA_DIR) == []
+    assert not dest.exists("tiles.parquet")
 
 
 def test_publish_layout(dest):
