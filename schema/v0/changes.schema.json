@@ -253,7 +253,7 @@
           "x-arrow-type": "list<element: key>"
         },
         "changed_tiles": {
-          "description": "Where the changed records are: for each 10 km tile with changes, its id (a tile of tiles.parquet) and the number of records inserted, deleted and updated in it. A record is counted in every tile it touches: inserted records where they are, deleted records where they were, updated records in both. Null when no changed record has a geometry. Only in changes.parquet.",
+          "description": "Where the changed records are: for each tile with changes (tiles.json specifies the grid), its id (a tile of tiles.parquet) and the number of records inserted, deleted and updated in it. A record is counted in every tile it touches: inserted records where they are, deleted records where they were, updated records in both. Null when no changed record has a geometry. Only in changes.parquet.",
           "type": [
             "array",
             "null"

@@ -48,6 +48,12 @@ CELL = _spec["id"]["cell_size"]
 ID_ROW = _spec["id"]["row_multiplier"]
 CRS = _spec["crs"]
 FILE = "tiles.parquet"
+# ids need tiles to start on cell edges, and rows of fewer than ID_ROW cells
+if SIZE % CELL or COLUMNS * SIZE // CELL >= ID_ROW:
+    raise ValueError(
+        f"{SPEC_PATH}: size must be a multiple of id.cell_size, and columns * size / "
+        "cell_size less than id.row_multiplier"
+    )
 
 CHANGE_KINDS = ("inserted", "deleted", "updated")
 # an element of a change log's changed_tiles
@@ -96,7 +102,7 @@ def changed_tiles(counts):
         return None
     by_id = {tile_id(c, r): n for (c, r), n in counts.items()}
     if by_id.pop(None, None) is not None:
-        log.warning("changed records outside the tile grid are not counted in changed_tiles")
+        log.warning("changes outside the tile grid are not counted in changed_tiles")
     return [
         {"tile": t, **{k: by_id[t].get(k, 0) for k in CHANGE_KINDS}} for t in sorted(by_id)
     ] or None

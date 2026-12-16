@@ -182,6 +182,7 @@ WHERE json_array(forest_file_id, map_block_id, amendment_id, ml_type_code, life_
 
 - Deleted records aren't in the target file: only their keys are logged, and the tiles
   they were in counted (`changed_tiles`).
-- A changed record outside the tile grid isn't counted in `changed_tiles`.
+- Tiles outside the grid aren't listed in `changed_tiles`: a changed record there isn't
+  counted, and one partly inside is counted only in its tiles inside the grid.
 - Hashed keys (`_bcdata_hash_key`) can't be looked up in the target file.
 - Check `rekeyed` before comparing keys across changes.

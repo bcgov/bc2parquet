@@ -53,8 +53,8 @@ This example goes from v1 to v2.
 1. Rename `schema/v1/` to `schema/v2/` (`git mv schema/v1 schema/v2`) and make the format
    changes there.
 2. In `replicate.py`, set `SCHEMA_DIR` to `("schema", "v2")` and `MANIFEST_VERSION` to `2`.
-3. Replace references to `schema/v1` in `README.md`, `docs/files.md`, `tests/conftest.py`
-   and the `replicate.py` docstrings.
+3. Replace references to `schema/v1` in `README.md`, `docs/files.md`, `tests/conftest.py`,
+   the `replicate.py` docstrings and `tiles.py` (`SPEC_PATH`).
 4. Set `version` in `pyproject.toml` to `"2"`, then run `uv lock` and the tests.
 
 ### Choose how to move the destination to the new format
@@ -77,13 +77,16 @@ reworked change log may not be worth converting.
 2. Before the next scheduled run, disable the replicate workflow.
 3. Run the migration, or delete every file under the destination prefix and start a full
    load.
-4. Tag the merge commit and push the tag:
+4. Write the tile grid, `tiles.parquet`, from the new `tiles.json`:
+   `uv run python tiles.py --dest DEST`. Runs don't write it. After a migration it's
+   unchanged unless the grid changed; after a rebuild it's missing until written.
+5. Tag the merge commit and push the tag:
    ```
    git tag -a v2 -m "v2"
    git push origin v2
    ```
-5. Re-enable the replicate workflow.
-6. Create a GitHub release from the tag. Describe the format change, and say whether the
+6. Re-enable the replicate workflow.
+7. Create a GitHub release from the tag. Describe the format change, and say whether the
    destination was migrated or rebuilt so readers know how far back the change history goes.
 
 Either way, the destination then holds only `schema/v2/`, as every file there is in the
