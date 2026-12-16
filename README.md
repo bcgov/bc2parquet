@@ -76,6 +76,11 @@ Credentials and endpoints come from the service's standard environment variables
 
 Exit codes: `0` every due table was checked, `1` one or more tables failed.
 
+`tiles.parquet`, the grid of tiles the change logs count changes in, isn't written by
+runs. Write it once per layout version (the grid changes only with one):
+
+    uv run python tiles.py --dest DEST
+
 `.github/workflows/replicate.yml` runs the script daily.
 
 ## Configuration
@@ -212,7 +217,8 @@ Notes:
 ## Files
 
     <dest>/manifest.json                            index of the tables
-    <dest>/schema/v0/                               the layout (layout.json) and schemas
+    <dest>/tiles.parquet                            the 10 km tiles change logs count changes in
+    <dest>/schema/v0/                               the layout (layout.json), schemas and tile grid
     <dest>/<table>/<table>.parquet                  latest copy of the table
     <dest>/<table>/<table>/<partition>.parquet      or, partitioned tables: the partitions
     <dest>/<table>/changes.parquet                  change log, one row per change

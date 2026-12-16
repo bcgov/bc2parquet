@@ -52,7 +52,6 @@ import hashlib
 import io
 import json
 import logging
-import math
 import os
 import re
 import subprocess
@@ -68,14 +67,13 @@ from zoneinfo import ZoneInfo
 import bcdata
 import duckdb
 import geopandas
-import numpy
 import pandas
 import pyarrow
 import pyarrow.parquet as pq
-import shapely
 from bcdata.parquet import ZSTD_LEVEL, DownloadCheckError
 
 import filesource
+import tiles
 
 try:
     import obstore
@@ -680,6 +678,17 @@ class Destination:
     def read_bytes(self, *parts):
         return bytes(obstore.get(self.store, self.key(*parts)).bytes())
 
+    def put_if_changed(self, data, *parts):
+        """Write bytes unless the file already holds them: a rewrite would add an object
+        version to a versioned bucket. Returns whether it wrote"""
+        try:
+            if self.read_bytes(*parts) == data:
+                return False
+        except FileNotFoundError:
+            pass
+        self.put(data, *parts)
+        return True
+
     def read_json(self, *parts):
         try:
             return json.loads(self.read_bytes(*parts).decode("utf-8"))
@@ -935,45 +944,21 @@ def _key_list(values):
     return [v.item() if hasattr(v, "item") else v for v in sorted(values)]
 
 
-def tile_indexes(geometries):
-    """The tiles (TILE_SIZE squares from TILE_ORIGIN) each geometry intersects: a set
-    of (column, row) for each, empty for a missing or empty geometry. A geometry on a
-    tile edge is in the tile above or to the right of it"""
-    x0, y0 = TILE_ORIGIN
-    result = []
-    for geometry, (xmin, ymin, xmax, ymax) in zip(geometries, shapely.bounds(geometries)):
-        if math.isnan(xmin):
-            result.append(set())
-            continue
-        c0, r0 = math.floor((xmin - x0) / TILE_SIZE), math.floor((ymin - y0) / TILE_SIZE)
-        c1 = max(c0, math.ceil((xmax - x0) / TILE_SIZE) - 1)
-        r1 = max(r0, math.ceil((ymax - y0) / TILE_SIZE) - 1)
-        tiles = [(c, r) for c in range(c0, c1 + 1) for r in range(r0, r1 + 1)]
-        if len(tiles) > 1:
-            # the tiles the geometry touches, not every tile its bounding box covers
-            xs = numpy.array([x0 + c * TILE_SIZE for c, _ in tiles])
-            ys = numpy.array([y0 + r * TILE_SIZE for _, r in tiles])
-            boxes = shapely.box(xs, ys, xs + TILE_SIZE, ys + TILE_SIZE)
-            tiles = [t for t, hit in zip(tiles, shapely.intersects(geometry, boxes)) if hit]
-        result.append(set(tiles))
-    return result
-
-
 def _tiles_by_key(df, key, keys):
     """{key: set of tile indexes} of the records of df with the given keys. Each key
     must be on one record of df (callers pass the first record per key)"""
     rows = df[df[key].isin(keys)]
     geometry = rows.geometry
-    if geometry.crs is not None and geometry.crs != TILE_CRS:
-        geometry = geometry.to_crs(TILE_CRS)
-    return dict(zip(rows[key], tile_indexes(geometry.to_numpy())))
+    if geometry.crs is not None and geometry.crs != tiles.CRS:
+        geometry = geometry.to_crs(tiles.CRS)
+    return dict(zip(rows[key], tiles.indexes(geometry.to_numpy())))
 
 
 def diff_files(path_a, path_b, keys):
     """Diff two mirror files, returning a summary dict: the change log's counts and
     keys columns, plus "tiles" (not a change log column): the number of changed records
     in each tile, {(column, row): Counter({change: count})}, or None for a table without
-    geometry. log_change turns "tiles" into changed_tiles (see tile_column). keys is
+    geometry. log_change turns "tiles" into changed_tiles (see tiles.changed_tiles). keys is
     the table's KeyConfig.
 
     With allow_duplicates, records sharing a generated key with an earlier record in
@@ -1107,9 +1092,9 @@ def change_log_schema(key_type):
             ("deleted_keys", keys),
             ("updated_keys", keys),
             # where the changed records are: the number inserted, deleted and updated
-            # in each tile (see TILE_SIZE) they touch. Null when no changed record has
+            # in each tile (see schema/v0/tiles.json) they touch. Null when no changed record has
             # a geometry
-            ("changed_tiles", list_of(TILE_TYPE)),
+            ("changed_tiles", list_of(tiles.TYPE)),
             ("duplicate_keys_previous", keys),  # allow_duplicates only
             ("duplicate_keys_current", keys),
             ("columns_added", strings),
@@ -1165,39 +1150,6 @@ KEY_LIST_COLUMNS = (
     "duplicate_keys_previous",
     "duplicate_keys_current",
 )
-
-
-# Change logs count changed records in tiles: TILE_SIZE squares in TILE_CRS, aligned
-# to the Hectares BC 100 m grid (cell edges at ...87.5 m; TILE_ORIGIN is the lower-left
-# corner of its extent), so they line up with the provincial hectare rasters (eg
-# castor, FAIB). Each tile is recorded by its bounds, so readers needn't know these
-TILE_SIZE = 10_000
-TILE_ORIGIN = (159587.5, 173787.5)
-TILE_CRS = "EPSG:3005"
-CHANGE_KINDS = ("inserted", "deleted", "updated")
-TILE_TYPE = pyarrow.struct(
-    [(n, pyarrow.float64()) for n in ("xmin", "ymin", "xmax", "ymax")]
-    + [(c, pyarrow.int64()) for c in CHANGE_KINDS]
-)
-
-
-def tile_column(tiles):
-    """changed_tiles of a change log row, from the "tiles" a diff returned
-    ({(column, row): {change: count}}, or None for a table without geometry): a tile's
-    bounds and counts, in column then row order. None when no tile has changes"""
-    if not tiles:
-        return None
-    x0, y0 = TILE_ORIGIN
-    return [
-        {
-            "xmin": x0 + c * TILE_SIZE,
-            "ymin": y0 + r * TILE_SIZE,
-            "xmax": x0 + (c + 1) * TILE_SIZE,
-            "ymax": y0 + (r + 1) * TILE_SIZE,
-            **{k: counts.get(k, 0) for k in CHANGE_KINDS},
-        }
-        for (c, r), counts in sorted(tiles.items())
-    ]
 
 
 def _keys_as_strings(log_table):
@@ -1681,7 +1633,7 @@ def log_change(dest, table, tmpdir, change_log, row, key_type, partitions=None):
     """
     log_local = os.path.join(tmpdir, "change_log.parquet")
     row = dict(row)  # the diff's "tiles" becomes changed_tiles
-    row["changed_tiles"] = tile_column(row.pop("tiles", None))
+    row["changed_tiles"] = tiles.changed_tiles(row.pop("tiles", None))
     schema = change_log_schema(key_type)
     log_table = append_change_log(change_log, row, schema, log_local, partitions)
     dest.upload(log_local, *change_log_parts(table))
@@ -2153,7 +2105,7 @@ def run(dest, config, tables=None, force=False, now=None, download=None, table_m
         raise ConfigError(f"Not in replication.toml: {unknown}")
     manifest = read_manifest(dest)
     for path in sorted(SCHEMA_PATH.glob("*.json")):
-        dest.put(path.read_bytes(), *SCHEMA_DIR, path.name)
+        dest.put_if_changed(path.read_bytes(), *SCHEMA_DIR, path.name)
     entries = manifest["tables"]
     # tables removed from replication.toml stay listed (their files are still in
     # the mirror), marked as no longer updated

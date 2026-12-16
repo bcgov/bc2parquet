@@ -1,0 +1,17 @@
+{
+  "$id": "tiles.json",
+  "title": "bc2parquet change tiles",
+  "description": "The grid of tiles the change logs count changed records in (changed_tiles), and the mirror's tiles.parquet holds: columns by rows squares of size metres in crs, from origin, the common raster cell origin of the province's raster standard (2008), so they align with the Hectares BC 100 m grid. The grid covers the Hectares BC extent and bcdata's BC bounds. A tile's id is its lower-left corner in cells of cell_size metres from origin: row * row_multiplier + column.",
+  "crs": "EPSG:3005",
+  "origin": [
+    159587.5,
+    173787.5
+  ],
+  "size": 10000,
+  "columns": 175,
+  "rows": 158,
+  "id": {
+    "cell_size": 100,
+    "row_multiplier": 100000
+  }
+}

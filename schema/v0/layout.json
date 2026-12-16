@@ -34,6 +34,16 @@
       "schema": "changes.schema.json"
     },
     {
+      "path": "tiles.parquet",
+      "description": "The tiles the change logs count changed records in (changed_tiles), as tiles.json specifies them: GeoParquet 2.0, each tile's id (tile, int64) and square (geometry, EPSG:3005).",
+      "format": "parquet"
+    },
+    {
+      "path": "schema/v0/tiles.json",
+      "description": "The tile grid tiles.parquet holds: its CRS, origin, tile size, columns and rows, and how a tile's id encodes its lower-left corner.",
+      "format": "json"
+    },
+    {
       "path": "schema/v0/layout.json",
       "description": "This file.",
       "format": "json"
