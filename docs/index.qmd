@@ -457,10 +457,12 @@ show the changed records over them:
 
 #### Python
 
-`explore()` needs folium, mapclassify and matplotlib (`pip install folium mapclassify
+`plot()` needs matplotlib, and the basemap comes from contextily (`pip install contextily
 matplotlib`).
 
 ```{python}
+import contextily
+import matplotlib.pyplot as plt
 import shapely
 
 log = pandas.read_parquet(changes, columns=["checked", "changed_tiles"])
@@ -478,13 +480,23 @@ tiles = geopandas.GeoDataFrame(
 )
 tiles["changes"] = tiles.inserted + tiles.deleted + tiles.updated
 
-m = tiles.explore(
+fig, ax = plt.subplots(figsize=(8, 8))
+tiles.plot(
+    ax=ax,
     column="changes",
     cmap="YlOrRd",
-    style_kwds={"fillOpacity": 0.5, "color": "#404040", "weight": 0.5},
-    tiles="Esri.WorldGrayCanvas",
+    alpha=0.8,
+    edgecolor="#404040",
+    linewidth=0.1,
+    legend=True,
+    legend_kwds={"label": "changes", "shrink": 0.5},
 )
-changed.explore(m=m, color="black")
+changed.boundary.plot(ax=ax, color="black", linewidth=0.3)
+# the changed tiles' extent, with a 50 km margin
+xmin, ymin, xmax, ymax = tiles.total_bounds
+ax.set(xlim=(xmin - 50000, xmax + 50000), ylim=(ymin - 50000, ymax + 50000))
+contextily.add_basemap(ax, crs=tiles.crs, source=contextily.providers.Esri.WorldGrayCanvas, zoom=6)
+ax.set_axis_off()
 ```
 
 #### R
