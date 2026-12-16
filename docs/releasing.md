@@ -100,3 +100,9 @@ wording from:
 - the description in `layout.json`
 - the `manifest_version` description in `manifest.schema.json`
 - the comments next to `SCHEMA_DIR` and `MANIFEST_VERSION` in `replicate.py`
+
+Also stop runs publishing the schema files (#39). In alpha, `run()` writes `schema/v0/`
+at the start of every run (skipping unchanged files), because the schemas change with
+ordinary merges. From v1 they change only with a new version, so write them only on
+release: drop the schema loop from `run()`, and publish `schema/vN/` in a release step
+with `tiles.parquet`.
