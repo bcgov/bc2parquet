@@ -58,8 +58,8 @@ Python, R and SQL, run with knitr: R runs the Python with reticulate, in this pr
 environment. To render them you need R, with:
 
     install.packages(c(
-      "dbplyr", "dplyr", "duckdb", "jsonlite", "knitr", "mapview", "remotes", "reticulate",
-      "rmarkdown", "sf", "tidyr"
+      "dbplyr", "dplyr", "duckdb", "ggplot2", "jsonlite", "knitr", "maptiles", "remotes",
+      "reticulate", "rmarkdown", "sf", "tidyr", "tidyterra"
     ))
     remotes::install_github("mountainMath/r2parquet")
 

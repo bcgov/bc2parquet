@@ -489,10 +489,13 @@ changed.explore(m=m, color="black")
 
 #### R
 
-`mapview` draws the map, and `tidyr` unnests the tiles
-(`install.packages(c("mapview", "tidyr"))`).
+`tidyr` unnests the tiles, and the map is drawn with `ggplot2`, on a basemap from
+`maptiles` drawn with `tidyterra`
+(`install.packages(c("ggplot2", "maptiles", "tidyr", "tidyterra"))`).
 
 ```{r}
+#| fig-width: 8
+#| fig-height: 8
 tiles <- parquet_tbl(changes) |>
   filter(`checked` >= "2026-12-01") |>
   select(changed_tiles) |>
@@ -509,12 +512,24 @@ tiles <- parquet_tbl(changes) |>
   select(inserted, deleted, updated, changes, geometry) |>
   sf::st_as_sf(wkt = "geometry", crs = 3005)
 
-mapview::mapview(
-  tiles,
-  zcol = "changes", col.regions = hcl.colors(9, "YlOrRd", rev = TRUE), alpha.regions = 0.5,
-  layer.name = "changes", map.types = "Esri.WorldGrayCanvas"
-) +
-  mapview::mapview(changed, col.regions = "black", layer.name = "changed records")
+library(ggplot2)
+
+# the changed tiles' extent, with a 50 km margin
+extent <- sf::st_as_sfc(sf::st_bbox(tiles)) |> sf::st_buffer(50000, joinStyle = "MITRE")
+basemap <- maptiles::get_tiles(extent, provider = "Esri.WorldGrayCanvas", zoom = 6, crop = TRUE)
+bounds <- sf::st_bbox(extent)
+
+ggplot() +
+  tidyterra::geom_spatraster_rgb(data = basemap) +
+  geom_sf(data = tiles, aes(fill = changes), colour = NA, alpha = 0.8) +
+  geom_sf(data = changed, fill = NA, colour = "black", linewidth = 0.3) +
+  scale_fill_distiller(palette = "YlOrRd", direction = 1) +
+  coord_sf(
+    crs = 3005, xlim = bounds[c("xmin", "xmax")], ylim = bounds[c("ymin", "ymax")],
+    expand = FALSE
+  ) +
+  labs(caption = maptiles::get_credit("Esri.WorldGrayCanvas")) +
+  theme_void()
 ```
 
 #### SQL
