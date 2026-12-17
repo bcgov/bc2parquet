@@ -31,7 +31,7 @@ import filesource
 
 log = logging.getLogger("tiles")
 
-SPEC_PATH = Path(__file__).resolve().parent / "schema" / "v0" / "tiles.json"
+SPEC_PATH = Path(__file__).resolve().parents[1] / "schema" / "v0" / "tiles.json"
 _spec = json.loads(SPEC_PATH.read_text())
 SIZE = _spec["size"]
 ORIGIN = tuple(_spec["origin"])

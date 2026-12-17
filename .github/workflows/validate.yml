@@ -25,14 +25,14 @@ on:
     paths:
       - '.github/workflows/validate.yml'
       - 'replication.toml'
-      - '*.py'  # the scripts (replicate.py, filesource.py, tiles.py, translate.py)
+      - 'scripts/**'
       - 'translate/**'
   pull_request:
     branches: [ main ]
     paths:
       - '.github/workflows/validate.yml'
       - 'replication.toml'
-      - '*.py'  # the scripts (replicate.py, filesource.py, tiles.py, translate.py)
+      - 'scripts/**'
       - 'translate/**'
 
 permissions:
@@ -75,7 +75,7 @@ jobs:
         run: |
           set +e
           # the log is kept for the connection failures step
-          uv run python replicate.py --validate --manifest "$MANIFEST_URL" --report report.md 2>&1 \
+          uv run python scripts/replicate.py --validate --manifest "$MANIFEST_URL" --report report.md 2>&1 \
             | tee replicate.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then

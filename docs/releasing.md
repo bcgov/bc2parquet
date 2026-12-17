@@ -16,7 +16,7 @@ git describe --tags --match 'v[0-9]*' <commit>
 
 Before v1, bc2parquet is in alpha: `schema/v0/` can change at any time without a new
 release. Runs don't publish the schemas, so after merging a change to them, publish
-them: `uv run python publish_layout.py --dest DEST`.
+them: `uv run python scripts/publish_layout.py --dest DEST`.
 
 ## Changes that need a release
 
@@ -53,9 +53,9 @@ This example goes from v1 to v2.
 
 1. Rename `schema/v1/` to `schema/v2/` (`git mv schema/v1 schema/v2`) and make the format
    changes there.
-2. In `replicate.py`, set `SCHEMA_DIR` to `("schema", "v2")` and `MANIFEST_VERSION` to `2`.
+2. In `scripts/replicate.py`, set `SCHEMA_DIR` to `("schema", "v2")` and `MANIFEST_VERSION` to `2`.
 3. Replace references to `schema/v1` in `README.md`, `docs/files.md`, `tests/conftest.py`,
-   the `replicate.py` docstrings and `tiles.py` (`SPEC_PATH`).
+   the `scripts/replicate.py` docstrings and `scripts/tiles.py` (`SPEC_PATH`).
 4. Set `version` in `pyproject.toml` to `"2"`, then run `uv lock` and the tests.
 
 ### Choose how to move the destination to the new format
@@ -79,7 +79,7 @@ reworked change log may not be worth converting.
 3. Run the migration, or delete every file under the destination prefix and start a full
    load.
 4. Publish the layout, the schema files and the tile grid (`tiles.parquet`, from the new
-   `tiles.json`): `uv run python publish_layout.py --dest DEST`. Runs don't write the
+   `tiles.json`): `uv run python scripts/publish_layout.py --dest DEST`. Runs don't write the
    layout. After a migration it's unchanged unless the grid changed; after a rebuild it's
    missing until written.
 5. Tag the merge commit and push the tag:
@@ -101,4 +101,4 @@ wording from:
 
 - the description in `layout.json`
 - the `manifest_version` description in `manifest.schema.json`
-- the comments next to `SCHEMA_DIR` and `MANIFEST_VERSION` in `replicate.py`
+- the comments next to `SCHEMA_DIR` and `MANIFEST_VERSION` in `scripts/replicate.py`

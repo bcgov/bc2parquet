@@ -4,7 +4,7 @@ Writes schema/vN/ (layout.json, the schemas and tiles.json) and tiles.parquet, t
 grid built from tiles.json, to the destination. Each file is written only if it differs
 from the destination's (a rewrite would add an object version to a versioned bucket).
 
-    python publish_layout.py --dest s3://bucket/prefix
+    python scripts/publish_layout.py --dest s3://bucket/prefix
 
 The destination is --dest, or the BC2PARQUET_DEST environment variable, as for
 replicate.py. Runs don't publish the layout: run this when releasing a layout version
