@@ -12,6 +12,22 @@ execute:
 # query's SQL tab loads (knitr's sql engine expects statements that return rows)
 sql <- DBI::dbConnect(duckdb::duckdb())
 DBI::dbExecute(sql, "INSTALL spatial; LOAD spatial")
+
+# the GDAL examples run with GDAL 3.13, from Docker (_bin/gdal) unless it's installed
+gdal_version <- tryCatch(system2("gdal", "--version", stdout = TRUE, stderr = FALSE), error = \(e) "")
+if (!any(grepl("^GDAL 3\\.13\\.", gdal_version))) {
+  Sys.setenv(PATH = paste(normalizePath("_bin"), Sys.getenv("PATH"), sep = ":"))
+}
+# knitr runs each bash chunk in its own shell: the variables the GDAL examples define,
+# for the chunks after the one that defines them
+mirror_url <- "https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata"
+vsi_table <- function(table) sprintf("/vsicurl/%s/%s/%s.parquet", mirror_url, table, table)
+Sys.setenv(
+  MIRROR = mirror_url,
+  STATIONS = vsi_table("whse_environmental_monitoring.envcan_hydrometric_stn_sp"),
+  TENURES = vsi_table("whse_mineral_tenure.mta_acquired_tenure_svw"),
+  CHANGES = sprintf("/vsicurl/%s/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet", mirror_url)
+)
 ```
 
 A mirror of British Columbia government spatial data as
@@ -21,8 +37,8 @@ Each table is one file, listed in the mirror's
 [manifest](https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/manifest.json), that you can
 query over HTTPS, reading only the columns (and parts of the file) a query needs. This
 page does that with [geopandas](https://geopandas.org) in Python,
-[r2parquet](https://mountainmath.github.io/r2parquet/) (dplyr on DuckDB) in R, and
-[DuckDB](https://duckdb.org) in SQL.
+[r2parquet](https://mountainmath.github.io/r2parquet/) (dplyr on DuckDB) in R,
+[DuckDB](https://duckdb.org) in SQL, and [GDAL](https://gdal.org)'s `gdal` command.
 
 ::: {.callout-warning}
 ## Draft
@@ -100,6 +116,17 @@ remotes::install_github("mountainMath/r2parquet")
 
 Install the [DuckDB command line client](https://duckdb.org/docs/installation/).
 
+#### GDAL
+
+Install [GDAL](https://gdal.org/en/stable/download.html) 3.13, with its Parquet
+driver, which not every build includes: conda-forge's does (`conda install -c conda-forge
+gdal libgdal-arrow-parquet`), as does the `ghcr.io/osgeo/gdal:ubuntu-full-3.13.4` Docker
+image. Some examples also use `curl` and [jq](https://jqlang.org).
+
+```bash
+gdal vector --drivers | grep -o '"short_name":"Parquet"'   # check for the driver
+```
+
 :::
 
 The files store their geometries in Parquet's own geometry type, with their coordinate
@@ -107,7 +134,9 @@ reference system (EPSG:3005, BC Albers). In Python, geopandas reads them with py
 (tested with geopandas 1.2 and pyarrow 26), and over HTTPS with fsspec and aiohttp. In R
 and SQL, DuckDB 2.0 or later reads them. Reading over HTTPS, and the spatial functions
 (`ST_Within` and the like), need DuckDB extensions, which DuckDB downloads the first time
-they're needed (`httpfs`), or with `INSTALL spatial`.
+they're needed (`httpfs`), or with `INSTALL spatial`. GDAL reads only the parts of a file
+it needs when the file's URL starts with `/vsicurl/`; given a plain `https://` URL, it
+downloads the whole file.
 
 ### Find a table
 
@@ -159,6 +188,18 @@ WHERE t.key LIKE 'whse_fish.%'
 ORDER BY table_name
 ```
 
+#### GDAL
+
+```{bash}
+MIRROR=https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata
+
+curl -s $MIRROR/manifest.json | jq -r '
+  ["table_name", "feature_count", "size"],
+  (.tables | to_entries[] | select(.key | startswith("whse_fish."))
+    | [.key, .value.feature_count, .value.size])
+  | @tsv' | column -t
+```
+
 :::
 
 A table's file is at `<mirror>/<table>/<table>.parquet`.
@@ -203,10 +244,28 @@ GROUP BY ALL
 ORDER BY stations DESC
 ```
 
+#### GDAL
+
+```{bash}
+STATIONS=/vsicurl/$MIRROR/whse_environmental_monitoring.envcan_hydrometric_stn_sp/whse_environmental_monitoring.envcan_hydrometric_stn_sp.parquet
+
+gdal vector sql $STATIONS /vsistdout/ --of CSV --dialect SQLite --sql '
+SELECT station_operating_status, count(*) AS stations
+FROM "whse_environmental_monitoring.envcan_hydrometric_stn_sp"
+GROUP BY 1
+ORDER BY 2 DESC'
+```
+
 :::
 
 To list a table's columns: `pyarrow.parquet.read_schema(url)` in Python (with
-fsspec), `colnames(parquet_tbl(url))` in R, `DESCRIBE SELECT * FROM '<url>'` in SQL.
+fsspec), `colnames(parquet_tbl(url))` in R, `DESCRIBE SELECT * FROM '<url>'` in SQL,
+`gdal vector info /vsicurl/<url>` in GDAL.
+
+GDAL reads a table's primary key, when it's an integer, as the records' feature ids
+(FID): `gdal vector info` lists it as the `FID Column`. Its values are kept when a
+query names it (`SELECT hydrometric_station_id, ...`), but `gdal vector select` can't
+name it, and `gdal vector filter` numbers the records it writes from 1.
 
 ### Get a GeoDataFrame or sf data frame
 
@@ -255,13 +314,26 @@ COPY (
 ) TO 'stations_realtime.gpkg' (FORMAT GDAL, DRIVER 'GPKG', SRS 'EPSG:3005');
 ```
 
+#### GDAL
+
+```bash
+# write the result to a file, eg a GeoPackage; select keeps only the fields it names, so
+# name the geometry too
+gdal vector pipeline \
+  ! read $STATIONS \
+  ! filter --where "station_operating_status = 'ACTIVE-REALTIME'" \
+  ! select --fields station_number,station_name,geometry \
+  ! write stations_realtime.gpkg
+```
+
 :::
 
 ### Spatial queries
 
 The number of stations in each municipality, with a spatial join: geopandas' `sjoin()`
-in Python, sf's `st_join()` in R (after collecting both tables), and DuckDB's spatial
-extension in SQL:
+in Python, sf's `st_join()` in R (after collecting both tables), DuckDB's spatial
+extension in SQL, and GDAL's SQLite dialect, which reads the second table by naming its
+file:
 
 ::: {.panel-tabset group="language"}
 
@@ -317,6 +389,21 @@ ORDER BY stations DESC
 LIMIT 5
 ```
 
+#### GDAL
+
+```{bash}
+MUNICIPALITIES=/vsicurl/$MIRROR/whse_legal_admin_boundaries.abms_municipalities_sp/whse_legal_admin_boundaries.abms_municipalities_sp.parquet
+
+gdal vector sql $STATIONS /vsistdout/ --of CSV --dialect SQLite --sql "
+SELECT m.admin_area_abbreviation AS municipality, count(*) AS stations
+FROM \"whse_environmental_monitoring.envcan_hydrometric_stn_sp\" AS s
+JOIN \"$MUNICIPALITIES\".\"whse_legal_admin_boundaries.abms_municipalities_sp\" AS m
+    ON ST_Within(s.geometry, m.geometry)
+GROUP BY 1
+ORDER BY 2 DESC
+LIMIT 5"
+```
+
 :::
 
 ### Large tables
@@ -340,10 +427,19 @@ FROM '<mirror>/transport_line/transport_line.parquet'
 WHERE geometry && ST_MakeEnvelope(1150000, 950000, 1250000, 1050000)
 ```
 
+```bash
+# the key is the FID, which select can't name: the query keeps it as a field
+gdal vector pipeline \
+  ! read /vsicurl/$MIRROR/transport_line/transport_line.parquet \
+  ! sql --sql "SELECT transport_line_id, geometry FROM transport_line" \
+  ! filter --bbox 1150000,950000,1250000,1050000 \
+  ! write lines.parquet
+```
+
 The files are sorted so that nearby records are stored together, and each part of the
 file records the bounding box of its geometries. A reader that uses those boxes reads
-only the parts of the file a bounding box touches. geopandas does: the Python example
-above reads 62,566 roads, downloading about a fifth of the file. DuckDB 2.0.1 reads
+only the parts of the file a bounding box touches. geopandas and GDAL do: the Python and
+GDAL examples above read 62,566 roads, downloading about a fifth of the file. DuckDB 2.0.1 reads
 every part of these files (fixed in
 [duckdb#29722](https://github.com/duckdb/duckdb/pull/29722), not yet released), so for
 now a bounding box query in SQL, or with `sf::st_filter()` on a `parquet_tbl()` in R,
@@ -388,6 +484,15 @@ FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_ac
 ORDER BY checked
 ```
 
+#### GDAL
+
+```{bash}
+TENURES=/vsicurl/$MIRROR/whse_mineral_tenure.mta_acquired_tenure_svw/whse_mineral_tenure.mta_acquired_tenure_svw.parquet
+CHANGES=/vsicurl/$MIRROR/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet
+
+gdal vector select $CHANGES /vsistdout/ --of CSV --fields checked,kind,inserted,deleted,updated
+```
+
 :::
 
 The current version of the records inserted or updated since a date:
@@ -403,7 +508,7 @@ keys = pandas.concat([since.inserted_keys, since.updated_keys]).explode().dropna
 
 changed = geopandas.read_parquet(
     tenures,
-    columns=["tenure_number_id", "claim_name", "owner_name", "update_timestamp", "geometry"],
+    columns=["tenure_number_id", "claim_name", "owner_name", "good_to_date", "geometry"],
     filters=[("tenure_number_id", "in", keys)],
 )
 print(len(changed))
@@ -421,7 +526,7 @@ keys <- unique(unlist(c(log$inserted_keys, log$updated_keys)))
 
 changed <- parquet_tbl(tenures) |>
   filter(tenure_number_id %in% keys) |>
-  select(tenure_number_id, claim_name, owner_name, update_timestamp, geometry) |>
+  select(tenure_number_id, claim_name, owner_name, good_to_date, geometry) |>
   collect_parquet()
 nrow(changed)
 changed
@@ -431,13 +536,27 @@ changed
 
 ```{sql}
 --| connection: sql
-SELECT tenure_number_id, claim_name, owner_name, update_timestamp
+SELECT tenure_number_id, claim_name, owner_name, good_to_date
 FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/whse_mineral_tenure.mta_acquired_tenure_svw.parquet'
 WHERE tenure_number_id IN (
     SELECT unnest(list_concat(inserted_keys, updated_keys))
     FROM 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/whse_mineral_tenure.mta_acquired_tenure_svw/changes.parquet'
     WHERE checked >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
 )
+```
+
+#### GDAL
+
+```{bash}
+# the keys inserted or updated since the date
+keys=$(gdal vector info $CHANGES --features --format json \
+  --sql "SELECT inserted_keys, updated_keys FROM changes WHERE checked >= '2026-12-01'" |
+  jq -r '[.layers[].features[].properties[][]?] | join(",")')
+
+gdal vector sql $TENURES /vsistdout/ --of CSV --sql "
+SELECT tenure_number_id, claim_name, owner_name, good_to_date
+FROM \"whse_mineral_tenure.mta_acquired_tenure_svw\"
+WHERE tenure_number_id IN ($keys)" | head
 ```
 
 :::
@@ -599,6 +718,24 @@ COPY (
     -- their squares
     JOIN 'https://nrs.objectstore.gov.bc.ca/pksfbm/bcdata/tiles.parquet' USING (tile)
 ) TO 'changed_tiles.gpkg' (FORMAT GDAL, DRIVER 'GPKG', SRS 'EPSG:3005');
+```
+
+#### GDAL
+
+Write the tiles to a file, to open in a GIS (eg QGIS) with the changed records:
+
+```bash
+gdal vector sql $CHANGES changed_tiles.gpkg --output-layer changed_tiles --dialect SQLite --sql "
+SELECT tile, geometry, sum(n) AS changes
+FROM (
+    -- the changes in each tile at each check since the date
+    SELECT t.value ->> 'tile' AS tile, t.value ->> 'inserted' + t.value ->> 'deleted' + t.value ->> 'updated' AS n
+    FROM changes, json_each(changed_tiles) AS t
+    WHERE checked >= '2026-12-01'
+)
+-- their squares
+JOIN \"/vsicurl/$MIRROR/tiles.parquet\".tiles USING (tile)
+GROUP BY tile"
 ```
 
 :::

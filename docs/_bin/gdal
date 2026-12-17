@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# gdal from the GDAL Docker image, for rendering the docs' GDAL examples where GDAL 3.13
+# (with its Parquet driver) isn't installed: index.qmd puts this folder on the PATH.
+# Docker reports output piped to a command that stops reading early (eg head), which gdal
+# itself doesn't: drop that message.
+exec docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
+    ghcr.io/osgeo/gdal:ubuntu-full-3.13.4 gdal "$@" \
+    2> >(grep -v '^write /dev/stdout: broken pipe$' >&2)

@@ -51,11 +51,13 @@ With geopandas, `gpd.read_parquet(url)` reads a URL if fsspec and aiohttp are in
 See [Finding changed records](docs/files.md#finding-changed-records) to query the change logs.
 
 [The docs](docs/index.qmd) show how to find, query and convert tables
-in Python, R and SQL.
+in Python, R, SQL and GDAL.
 
 The docs in `docs/` are a [Quarto](https://quarto.org) website. Their examples are
-Python, R and SQL, run with knitr: R runs the Python with reticulate, in this project's
-environment. To render them you need R, with:
+Python, R, SQL and GDAL, run with knitr: R runs the Python with reticulate, in this
+project's environment. The GDAL examples need GDAL 3.13, with its Parquet driver: where
+that isn't installed, they run it from Docker (`docs/_bin/gdal`), and they need `curl`
+and `jq`. To render them you need R, with:
 
     install.packages(c(
       "bcdata", "dbplyr", "dplyr", "duckdb", "ggplot2", "jsonlite", "knitr", "remotes",
