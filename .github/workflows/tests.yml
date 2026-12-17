@@ -10,7 +10,7 @@ on:
       - 'uv.lock'
       - 'pyproject.toml'
       - 'scripts/**'
-      - 'translate/**'
+      - 'translations/**'
       - 'tests/**'
   pull_request:
     branches: [ main ]
@@ -20,7 +20,7 @@ on:
       - 'uv.lock'
       - 'pyproject.toml'
       - 'scripts/**'
-      - 'translate/**'
+      - 'translations/**'
       - 'tests/**'
 
 permissions:

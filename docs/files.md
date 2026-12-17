@@ -23,7 +23,7 @@ GeoParquet, following the
 - otherwise the source's values, except in translated tables: their values are
   normalized where the source changes them without changing what they mean (eg a list it
   gives in no fixed order, sorted). The footer's `translation` names the translation, in
-  [`translate/`](https://github.com/bcgov/bc2parquet/tree/main/translate), and the
+  [`translations/`](https://github.com/bcgov/bc2parquet/tree/main/translations), and the
   manifest lists it too
 
 For GDAL (eg QGIS, ogr2ogr), an integer primary key is set as the FID, and the table and
@@ -58,7 +58,7 @@ Translated tables (WFS or file sources) add:
 
 | Field | |
 |---|---|
-| `translation` | the translation the values were normalized with, eg `translate/whse_fish.fiss_fish_obsrvtn_pnt_sp.sql` |
+| `translation` | the translation the values were normalized with, eg `translations/whse_fish.fiss_fish_obsrvtn_pnt_sp.sql` |
 | `translation_hash` | the hash of its SQL. `content_hash` is of the translated rows |
 
 These name the version of the translation that wrote the file. A translation edited

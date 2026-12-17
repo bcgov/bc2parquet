@@ -51,7 +51,7 @@
 #                 checked when a change is logged: remove rekey once the change log
 #                 has a row with the new key (until then, runs warn that it is still
 #                 set).
-#   translate     true to normalize the table's values with translate/<table>.sql
+#   translate     true to normalize the table's values with translations/<table>.sql
 #                 before it's compared and published, eg to sort lists the source
 #                 gives in no fixed order (see translate.py). Values only: a
 #                 translation keeps every row, column and type, and the geometry. Not

@@ -1,7 +1,7 @@
 """Translations: documented normalizations of a table's values (issue #50).
 
 A table with `translate = true` in replication.toml has its values normalized before
-they're compared and published, by translate/<table>.sql. A translation is DuckDB SQL:
+they're compared and published, by translations/<table>.sql. A translation is DuckDB SQL:
 any statements that set it up (eg CREATE TEMP MACRO), then a SELECT over `source`, the
 downloaded table, naming only the columns it changes:
 
@@ -36,7 +36,7 @@ import filesource
 
 log = logging.getLogger(__name__)
 
-TRANSLATE_DIR = Path(__file__).resolve().parents[1] / "translate"
+TRANSLATE_DIR = Path(__file__).resolve().parents[1] / "translations"
 # the downloaded table, as a translation reads it
 SOURCE = "source"
 # the row id column of SOURCE: a translation must pass it through
