@@ -321,7 +321,7 @@ requires-dist = [
     { name = "aiohttp", marker = "extra == 'docs'" },
     { name = "bcdata", specifier = ">=0.21.0,<0.22" },
     { name = "duckdb", specifier = ">=2.0" },
-    { name = "fit-changedetector", specifier = ">=1.1,<2" },
+    { name = "fit-changedetector", specifier = ">=2.0.0rc2,<3" },
     { name = "fsspec", marker = "extra == 'docs'" },
     { name = "geoarrow-pyarrow" },
     { name = "geopandas" },
@@ -754,7 +754,7 @@ wheels = [
 
 [[package]]
 name = "fit-changedetector"
-version = "1.1.0"
+version = "2.0.0rc2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -763,10 +763,11 @@ dependencies = [
     { name = "pandas" },
     { name = "pyarrow" },
     { name = "pyogrio" },
+    { name = "shapely" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/90/ef/70d6d4772c994220c15cf1766ad571b838a666e5ad5d50207d50bdf99afa/fit_changedetector-1.1.0.tar.gz", hash = "sha256:7807e35dc3334d0dc4eeb039dcd225db2d306cf975c86995254f2401b38e9fe1", size = 132087, upload-time = "2026-11-28T02:15:17.6Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/e0/baec286dea2342be93ea5647645017f0e2cddcb68cb0f7950189f4855557/fit_changedetector-2.0.0rc2.tar.gz", hash = "sha256:b29c9204fda5084036cc17eb4353a5e1d598b2624a39313a1b544c9a60c862a8", size = 170533, upload-time = "2026-12-15T00:33:28.266Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8f/e4/2e692bf711d6222e07e493593d93ce2a523e137809f0562c89d60ffe2031/fit_changedetector-1.1.0-py3-none-any.whl", hash = "sha256:e39d6884ff58b86bd61742a9943964a50e426fd6b9c1b6b9b447f694bff81dec", size = 53271, upload-time = "2026-11-28T02:15:16.321Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/54/6bb0b799e1b7a3ccb288086a1b1c56455caadc701fedac686f038ac1ec08/fit_changedetector-2.0.0rc2-py3-none-any.whl", hash = "sha256:e9fbd596f71f21e716874ecb05e9ac3071fea3e11813332125fae5e440b31406", size = 51531, upload-time = "2026-12-15T00:33:27.003Z" },
 ]
 
 [[package]]

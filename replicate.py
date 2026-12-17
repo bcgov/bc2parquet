@@ -945,7 +945,7 @@ def add_key(fcd, df, keys):
     df = fcd.add_hash_key(
         df,
         HASH_KEY,
-        [numeric.get(c, c) for c in hash_columns],
+        fields=[numeric.get(c, c) for c in hash_columns],
         # fcd can't hash a missing geometry: drop (and count) those records.
         # See bcgov/FIT_changedetector#141
         drop_null_geometry=True if hash_geometry else None,
@@ -1001,7 +1001,7 @@ def diff_files(path_a, path_b, keys):
 
     # columns whose type changed can't be compared
     ignored = [c for c in incomparable if c != key]
-    diff = fcd.gdf_diff(
+    diff = fcd.compare(
         df_a,
         df_b,
         key,

@@ -12,7 +12,7 @@ dependencies = [
     # so raising a bound means checking schema/v0
     "bcdata>=0.21.0,<0.22",
     "duckdb>=2.0",
-    "fit_changedetector>=1.1,<2",
+    "fit_changedetector>=2.0.0rc2,<3",
     "geoarrow-pyarrow",
     "geopandas",
     "numpy",
