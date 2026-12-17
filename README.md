@@ -3,21 +3,24 @@
 [![Lifecycle:Experimental](https://img.shields.io/badge/Lifecycle-Experimental-339999)](https://github.com/bcgov/repomountie/blob/master/doc/lifecycle-badges.md)
 [![Actions Status](https://github.com/bcgov/bc2parquet/actions/workflows/tests.yml/badge.svg)](https://github.com/bcgov/bc2parquet/actions?query=workflow%3ATests)
 
-Download BC open geographic data to parquet files on object storage and track changes.
+Scheduled download of BC open geographic data to parquet files on object storage - tracking changes.
 
-**Proof of concept only, a quick prototype generated via prompt**
+**PROTOTYPE - a proof of concept generated via prompt**
 
 ## Rationale
 
-- less load on the WFS server, and the data is still available when the WFS is down
-- much faster bulk downloads
-- Parquet is smaller and faster to query than .gpkg/.gdb, and works with DuckDB, GDAL and geopandas
-- change logs
+- less load on the WFS server and BCGW (and the data is still available when the WFS is down)
+- the Parquet format offers several advantages vs WFS/GeoJSON:
+  + much faster bulk downloads for sources with many records
+  + files are optimized for efficent data storage and retrieval
+  + metadata (types, descriptions, license, etc) is embedded directly in the file
+- enable change tracking and logs
+- enable minor data normalization (types, ordering)
 
-The first three are nice to have, but change logs are the main reason for this project.
-With the WFS, the only way to know if a dataset has changed is to download all of it.
-bc2parquet does that on a schedule and records what changed - users can update data
-only when they need to, and only the records that changed.
+Change logs are the main driver - with the WFS, the only way to know if a dataset has
+changed is to download all of it. `bc2parquet` does this on a schedule and records
+exactly what changed - users can update data only when they need to, and only touch the
+records that changed.
 
 ## Using the data
 
