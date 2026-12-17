@@ -108,7 +108,7 @@
           "x-arrow-type": "string"
         },
         "kind": {
-          "description": "initial: the first load. changed: records or columns changed. metadata: only catalogue metadata, or the translation, changed.",
+          "description": "initial: the first load. changed: records or columns changed. metadata: only catalogue metadata changed.",
           "type": "string",
           "enum": [
             "initial",
@@ -123,7 +123,7 @@
           "x-arrow-type": "bool"
         },
         "metadata_changed": {
-          "description": "Fields of the file footer that differ from the previous file: catalogue metadata (description, comments, columns, catalogue), and translation_hash (the table's translation). Null for an initial load.",
+          "description": "Catalogue metadata fields of the file footer (description, comments, columns, catalogue) that differ from the previous file. Null for an initial load.",
           "type": [
             "array",
             "null"
@@ -465,7 +465,7 @@
           "x-arrow-type": "string"
         },
         "previous_translation_hash": {
-          "description": "The hash of the translation the previous file's values were normalized with (its translation_hash). Null: not translated, or an initial load. A change between previous_translation_hash and current_translation_hash comes from the translation, not only the source.",
+          "description": "The hash of the translation the previous file's values were normalized with (its translation_hash). Null: not translated, or an initial load. Where it differs from current_translation_hash, the change can come from the translation (eg one added or edited), not only the source. A translation edited without changing the data is not logged.",
           "type": [
             "string",
             "null"

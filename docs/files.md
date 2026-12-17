@@ -61,6 +61,10 @@ Translated tables (WFS or file sources) add:
 | `translation` | the translation the values were normalized with, eg `translate/whse_fish.fiss_fish_obsrvtn_pnt_sp.sql` |
 | `translation_hash` | the hash of its SQL. `content_hash` is of the translated rows |
 
+These name the version of the translation that wrote the file. A translation edited
+without changing the data (eg its comments) isn't recorded until the data next changes,
+since the file isn't replaced.
+
 bcdata's `schema_hash` and `ContentHasher`
 ([`parquet.py`](https://github.com/bcgov/bcdata_py/blob/v0.21.0/src/bcdata/parquet.py))
 compute the hashes, for WFS tables and file sources alike.
@@ -122,7 +126,8 @@ with its Arrow type (`x-arrow-type`). The first columns say when:
 
 In a translated table, `previous_translation_hash` and `current_translation_hash` record
 the translation each file was normalized with. Where they differ, the change can come from
-the translation (eg one added or edited), not only from the source. Keys, like the
+the translation (eg one added or edited), not only from the source. An edit to a
+translation that doesn't change the data isn't logged. Keys, like the
 values, are the translated ones.
 
 ## `changes.json`

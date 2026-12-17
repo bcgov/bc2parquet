@@ -1087,8 +1087,8 @@ def change_log_schema(key_type):
             ("current_downloaded", string),
             ("kind", string),  # initial | changed | metadata
             ("data_changed", flag),
-            # catalogue metadata fields, and translation_hash (METADATA_FIELDS),
-            # that differ from the previous file. Null for an initial load
+            # catalogue metadata fields (METADATA_FIELDS) that differ from the
+            # previous file. Null for an initial load
             ("metadata_changed", strings),
             # the previous and new files (bcdata footer metadata)
             ("previous_content_hash", string),
@@ -1142,11 +1142,12 @@ def change_log_schema(key_type):
     )
 
 
-# bcdata footer fields describing the table, from the BC Data Catalogue, and the hash
-# of its translation (translate.py). They aren't part of content_hash, so an edit to
-# the catalogue record, or a translation edited without changing the data, is found
-# by comparing them
-METADATA_FIELDS = ("description", "comments", "columns", "catalogue", "translation_hash")
+# bcdata footer fields describing the table, from the BC Data Catalogue. They
+# aren't part of content_hash, so an edit to the catalogue record alone is found
+# by comparing them. (Not translation_hash: a translation edited without changing
+# the data, eg its comments, leaves the table unchanged, and the file's footer names
+# the translation that wrote it)
+METADATA_FIELDS = ("description", "comments", "columns", "catalogue")
 
 
 def metadata_changes(previous_meta, new_meta):

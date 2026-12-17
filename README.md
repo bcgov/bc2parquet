@@ -197,7 +197,9 @@ FROM source
   and the hash of its SQL), so a translated table is never taken for a verbatim copy, and
   a change caused by editing a translation can be told apart from one at the source.
 - Adding a translation to a mirrored table logs one change: the values it normalizes.
-  Editing one logs a change if the data changes, and otherwise a `metadata` change.
+  Editing one logs a change only if the data changes. An edit that doesn't (eg to its
+  comments) leaves the table unchanged, and the file's footer keeps naming the version
+  of the translation that wrote it, which gives the same data.
 - Not for partitioned tables. Each translation has a test (`tests/test_translate.py`):
   give it rows with the cases it handles, including nulls and empty values.
 

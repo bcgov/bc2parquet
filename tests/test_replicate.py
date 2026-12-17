@@ -1483,8 +1483,8 @@ def test_translation(dest, download, translations):
 
 
 def test_translation_edited(dest, download, translations):
-    # a translation edited without changing the data: a metadata change, so the
-    # file's footer records the translation it's normalized with
+    # a translation edited without changing the data (eg its comments): unchanged.
+    # The file isn't replaced, so its footer keeps naming the version that wrote it
     translations(HASHED, SORT_NAMES)
     config = {HASHED: {"schedule": "weekly", "hash_columns": ["name"], "translate": True}}
     kwargs = {"download": download, "table_metadata": TABLE_METADATA}
@@ -1493,11 +1493,17 @@ def test_translation_edited(dest, download, translations):
     edited = "-- sort the names\n" + SORT_NAMES
     translations(HASHED, edited)
     replicate.run(dest, config, now=NOW + timedelta(days=7), **kwargs)
+    assert manifest_tables(dest)[HASHED]["replication"]["status"] == "unchanged"
+    assert len(changes(dest, HASHED)) == 1
+    original = "sha256:" + hashlib.sha256(SORT_NAMES.encode()).hexdigest()
+    assert manifest_tables(dest)[HASHED]["translation_hash"] == original
+    # an edit that changes the data: logged, naming both versions
+    translations(HASHED, SORT_NAMES.replace("list_sort", "list_reverse_sort"))
+    replicate.run(dest, config, now=NOW + timedelta(days=14), **kwargs)
     last = changes(dest, HASHED)[-1]
-    assert (last["kind"], last["metadata_changed"]) == ("metadata", ["translation_hash"])
-    assert (
-        last["current_translation_hash"] == "sha256:" + hashlib.sha256(edited.encode()).hexdigest()
-    )
+    assert last["kind"] == "changed"
+    assert last["previous_translation_hash"] == original
+    assert last["current_translation_hash"] != original
 
 
 def test_translation_added(dest, download, translations):
