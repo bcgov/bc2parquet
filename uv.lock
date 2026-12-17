@@ -319,7 +319,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", marker = "extra == 'docs'" },
-    { name = "bcdata", specifier = ">=0.21.0,<0.22" },
+    { name = "bcdata", specifier = ">=0.22.0,<0.23" },
     { name = "duckdb", specifier = ">=2.0" },
     { name = "fit-changedetector", specifier = ">=2.0.0rc2,<3" },
     { name = "fsspec", marker = "extra == 'docs'" },
@@ -343,7 +343,7 @@ provides-extras = ["test", "docs"]
 
 [[package]]
 name = "bcdata"
-version = "0.21.0"
+version = "0.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -357,9 +357,9 @@ dependencies = [
     { name = "sqlalchemy" },
     { name = "stamina" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1c/39/83ccb1a1378af3d85c4ee7fd8520dada3f55703f755f0668a2fddf269507/bcdata-0.21.0.tar.gz", hash = "sha256:abf03f5477628424dc5ead12a4cb826febd6f697c098c7a9337d252541391d73", size = 199229, upload-time = "2026-12-08T22:14:56.708Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/b9/279a08592e3cffab04b7cc25bb06d21c686aeaaa90ef368cb088440530fc/bcdata-0.22.0.tar.gz", hash = "sha256:ca20495819093a549d2b0091857ee3987810dae0ff4f1b360516df73d046bf43", size = 199689, upload-time = "2026-12-17T18:50:18.439Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/da/8d/7937a4cd3a476e79336cfc83ed10ac8fb45641a394468ec501823065da2a/bcdata-0.21.0-py3-none-any.whl", hash = "sha256:aa793635d1ca2bdcf2aa6b372c4f0c06d698f57c3bf97b243123476b221a4464", size = 51089, upload-time = "2026-12-08T22:14:55.179Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/43/e28cb2275b26432973232f452de7f17869d93e26284ad261f6c76a827400/bcdata-0.22.0-py3-none-any.whl", hash = "sha256:c3684be53509130f7f46fd4e953cf6d2b66a80e2d19d0953c41462c6d5564de7", size = 51263, upload-time = "2026-12-17T18:50:16.986Z" },
 ]
 
 [[package]]

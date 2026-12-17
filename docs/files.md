@@ -45,14 +45,18 @@ SELECT decode(value) FROM parquet_kv_metadata('whse_fish.pscis_assessment_svw.pa
 WHERE decode(key) = 'bcdata';
 ```
 
-bcdata's [`footer.schema.json`](https://github.com/bcgov/bcdata_py/blob/v0.21.0/src/bcdata/schemas/footer.schema.json) describes its fields (the
+bcdata's [`footer.schema.json`](https://github.com/bcgov/bcdata_py/blob/v0.22.0/src/bcdata/schemas/footer.schema.json) describes its fields (the
 tests check every file written against it). File sources add fields of their own:
 
 | Field | |
 |---|---|
 | `source_url`, `source_table`, `source_etag`, `source_last_modified` | the zip and its version |
 | `column_types`, `partition` | the options used |
-| `bc2parquet_commit` | the [bc2parquet](https://github.com/bcgov/bc2parquet) commit that wrote the file |
+
+In file sources, `bcdata_version` is the bcdata whose format the file follows. The change
+log row for each version of a file records the
+[bc2parquet](https://github.com/bcgov/bc2parquet) commit that wrote it, in
+`bc2parquet_commit`.
 
 Translated tables (WFS or file sources) add:
 
@@ -66,7 +70,7 @@ without changing the data (eg its comments) isn't recorded until the data next c
 since the file isn't replaced.
 
 bcdata's `schema_hash` and `ContentHasher`
-([`parquet.py`](https://github.com/bcgov/bcdata_py/blob/v0.21.0/src/bcdata/parquet.py))
+([`parquet.py`](https://github.com/bcgov/bcdata_py/blob/v0.22.0/src/bcdata/parquet.py))
 compute the hashes, for WFS tables and file sources alike.
 
 ## `manifest.json`

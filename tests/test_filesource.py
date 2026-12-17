@@ -148,7 +148,9 @@ def test_initial_load(tmp_path, dest):
     # the source's types, unless given in column_types
     assert str(schema.field("waterbody_poly_id").type) == "int32"
     assert str(schema.field("area_ha").type) == "double"
+    # without a catalogue record, GDAL's metadata has only the FID
     assert json.loads(meta.metadata[b"gdal:schema"]) == {"fid": "waterbody_poly_id"}
+    assert b"gdal:metadata" not in meta.metadata
     geo = json.loads(meta.metadata[b"geo"])
     # file geodatabases store polygons as multipolygons
     assert geo["columns"]["geometry"]["geometry_types"] == ["MultiPolygon"]
@@ -156,8 +158,8 @@ def test_initial_load(tmp_path, dest):
     assert f["source"] == LAKES
     assert f["source_table"] == "FWA_LAKES_POLY"
     assert f["source_url"] == source
-    assert f["bc2parquet_commit"] == replicate.bc2parquet_commit()
-    assert len(f["bc2parquet_commit"]) == 40  # the tests run from a checkout
+    assert f["bcdata_version"] == replicate.bcdata.__version__
+    assert "bc2parquet_commit" not in f
     assert f["feature_count"] == 3
     assert f["primary_key"] == "waterbody_poly_id"
     assert f["column_types"] == {"waterbody_poly_id": "int32"}
@@ -1093,6 +1095,13 @@ def test_catalogue(tmp_path, dest, lookups):
     assert meta["description"] == "Lakes of BC"
     assert meta["columns"] == {"waterbody_poly_id": "the lake's id"}
     assert meta["catalogue"]["title"] == "Freshwater Atlas - Lakes"
+    # and GDAL's metadata keys, as bcdata writes them: the table comment, column comments
+    gdal = pq.read_metadata(io.BytesIO(mirror_file(dest, LAKES))).metadata
+    assert json.loads(gdal[b"gdal:metadata"]) == {"": {"DESCRIPTION": "lakes comments"}}
+    assert json.loads(gdal[b"gdal:schema"]) == {
+        "fid": "waterbody_poly_id",
+        "columns": {"waterbody_poly_id": {"comment": "the lake's id"}},
+    }
     entry = replicate.read_manifest(dest)["tables"][LAKES]
     assert (entry["title"], entry["publisher"]) == ("Freshwater Atlas - Lakes", "GeoBC")
     row = changes(dest, LAKES)[-1]
@@ -1324,7 +1333,7 @@ def test_remote_listing_missing_source(session, monkeypatch):
 # update's PR: update the hashes only as a decision, expecting the mirror to log those
 # changes, and explain it as docs/releasing.md says. The failure message shows the new hashes to copy here. These are from
 # pyarrow 26.0.1, duckdb 2.0.1, geopandas 1.2.1, shapely 2.2.0, pyogrio 0.13.0
-# (GDAL 3.12.4), bcdata 0.21.0, geoarrow-pyarrow 0.3.0, numpy 2.5.5 and pandas
+# (GDAL 3.12.4), bcdata 0.22.0, geoarrow-pyarrow 0.3.0, numpy 2.5.5 and pandas
 # 3.1.2: update this list with the hashes.
 EXPECTED_HASHES = {
     LAKES: {

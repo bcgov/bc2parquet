@@ -7,8 +7,9 @@ changes. Release `v1` writes the files described in `schema/v1/`, so anyone read
 data against `schema/v1/` can rely on it until `v2`.
 
 Everything else, including fixes, new tables and dependency updates, is merged to `main`
-and runs from there without a release. Every data file and change log row records the
-commit that wrote it, in `bc2parquet_commit`. To find the release a commit belongs to, run:
+and runs from there without a release. Every change log row records the commit that
+wrote that version of the file, in `bc2parquet_commit` (find a file's row by its
+`content_hash`). To find the release a commit belongs to, run:
 
 ```
 git describe --tags --match 'v[0-9]*' <commit>
