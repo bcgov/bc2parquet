@@ -98,7 +98,7 @@
 # Every table needs either a primary_key (in table_metadata.toml, or here for file
 # sources) or hash_columns here.
 # All names must be lowercase.
-# After editing, validate against the live services:  python replicate.py --validate
+# After editing, validate against the live services:  python scripts/replicate.py --validate
 
 # ---- weekly ----
 

@@ -40,7 +40,9 @@ package = false
 [tool.ruff]
 line-length = 100
 target-version = "py313"
+# the scripts import each other as top-level modules
+src = [".", "scripts"]
 
 [tool.pytest.ini_options]
-# the tests import replicate.py from the repository root
-pythonpath = ["."]
+# the tests import the scripts (replicate.py, ...) from the scripts folder
+pythonpath = ["scripts"]

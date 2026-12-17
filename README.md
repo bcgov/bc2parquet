@@ -77,7 +77,7 @@ publishes it to GitHub Pages on merge.
 ## Running
 
     uv sync  # install dependencies
-    uv run python replicate.py --dest DEST [--tables a,b] [--force]
+    uv run python scripts/replicate.py --dest DEST [--tables a,b] [--force]
 
 | Option | |
 |---|---|
@@ -105,7 +105,7 @@ grid of tiles the change logs count changes in. `publish_layout.py` does. Run it
 releasing a layout version, or, while in alpha, after merging a change to the schemas.
 It writes only the files that changed:
 
-    uv run python publish_layout.py --dest DEST
+    uv run python scripts/publish_layout.py --dest DEST
 
 `.github/workflows/replicate.yml` runs the script daily.
 
@@ -210,7 +210,7 @@ errors at the source (those belong with the custodian).
 
 Check the config against the live services:
 
-    uv run python replicate.py --validate [--manifest URL] [--report report.md]
+    uv run python scripts/replicate.py --validate [--manifest URL] [--report report.md]
 
 This checks that every WFS table exists, every `hash_columns` and `exclude_columns` column
 exists, and every `catalogue` has a record. File sources are read in place (only the zip's directory and

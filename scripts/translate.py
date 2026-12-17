@@ -36,7 +36,7 @@ import filesource
 
 log = logging.getLogger(__name__)
 
-TRANSLATE_DIR = Path(__file__).resolve().parent / "translate"
+TRANSLATE_DIR = Path(__file__).resolve().parents[1] / "translate"
 # the downloaded table, as a translation reads it
 SOURCE = "source"
 # the row id column of SOURCE: a translation must pass it through

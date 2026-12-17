@@ -19,7 +19,7 @@ initial load):
    fit_changedetector, add a row to the table's change log, upload the new file,
    then record the check and describe the new file in manifest.json
 
-    python replicate.py --dest s3://bucket/prefix [--tables a,b] [--force]
+    python scripts/replicate.py --dest s3://bucket/prefix [--tables a,b] [--force]
 
 The destination is --dest, or the BC2PARQUET_DEST environment variable: an
 object store URL (s3://bucket/prefix, az://container/prefix, gs://bucket/prefix) or
@@ -41,7 +41,7 @@ With --validate, the script checks replication.toml against the live WFS instead
 (every table is available, every hash_columns / exclude_columns column exists). With
 --manifest, file sources unchanged since replication last read them aren't read:
 
-    python replicate.py --validate [--manifest URL] [--report report.md]
+    python scripts/replicate.py --validate [--manifest URL] [--report report.md]
 
     0  the config is valid
     3  problems found (listed in the log, and in --report if given)
@@ -87,7 +87,9 @@ except ImportError:  # --validate runs without the replicate group
 LOG_FORMAT = "%(asctime)s:%(levelname)s:%(name)s: %(message)s"
 log = logging.getLogger("replicate")
 
-CONFIG_PATH = Path(__file__).resolve().parent / "replication.toml"
+# the repository root (this script is in its scripts folder)
+REPO_PATH = Path(__file__).resolve().parents[1]
+CONFIG_PATH = REPO_PATH / "replication.toml"
 DEST_ENV = "BC2PARQUET_DEST"
 
 # the change log is compressed as bcdata.to_parquet compresses the mirror files
@@ -99,7 +101,7 @@ MANIFEST = "manifest.json"
 # same path in the mirror by publish_layout.py. v0 while in alpha (as
 # MANIFEST_VERSION): v1 at the first release tag
 SCHEMA_DIR = ("schema", "v0")
-SCHEMA_PATH = Path(__file__).resolve().parent.joinpath(*SCHEMA_DIR)
+SCHEMA_PATH = REPO_PATH.joinpath(*SCHEMA_DIR)
 LAYOUT_PATH = SCHEMA_PATH / "layout.json"
 MANIFEST_SCHEMA_PATH = SCHEMA_PATH / "manifest.schema.json"
 CHANGES_SCHEMA = "changes.schema.json"
@@ -2221,7 +2223,7 @@ def write_problems_report(problems, path):
         "",
         (
             "Update or remove the affected entries in `replication.toml`, then "
-            "confirm with `python replicate.py --validate`."
+            "confirm with `python scripts/replicate.py --validate`."
         ),
     ]
     Path(path).write_text("\n".join(lines) + "\n")

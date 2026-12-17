@@ -101,7 +101,7 @@ jobs:
           if [ -n "$TABLES" ]; then args+=(--tables "$TABLES"); fi
           if [ "$FORCE" = "true" ]; then args+=(--force); fi
           # the log is kept for the connection failures step
-          uv run python replicate.py "${args[@]}" 2>&1 | tee replicate.log
+          uv run python scripts/replicate.py "${args[@]}" 2>&1 | tee replicate.log
           status=${PIPESTATUS[0]}
           if [ "$status" -eq 1 ] && [ -s failed.txt ]; then
             echo "failed=$(cat failed.txt)" >> "$GITHUB_OUTPUT"
@@ -164,7 +164,7 @@ jobs:
           TABLES: ${{ needs.replicate.outputs.failed }}
         run: |
           if [ -z "$AWS_ENDPOINT_URL" ]; then unset AWS_ENDPOINT_URL; fi
-          uv run python replicate.py --report report.md --tables "$TABLES" --force 2>&1 \
+          uv run python scripts/replicate.py --report report.md --tables "$TABLES" --force 2>&1 \
             | tee replicate.log
           exit "${PIPESTATUS[0]}"
 

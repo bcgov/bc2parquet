@@ -9,7 +9,7 @@ on:
       - '.pre-commit-config.yaml'
       - 'uv.lock'
       - 'pyproject.toml'
-      - '*.py'  # the scripts (replicate.py, filesource.py, tiles.py, translate.py)
+      - 'scripts/**'
       - 'translate/**'
       - 'tests/**'
   pull_request:
@@ -19,7 +19,7 @@ on:
       - '.pre-commit-config.yaml'
       - 'uv.lock'
       - 'pyproject.toml'
-      - '*.py'  # the scripts (replicate.py, filesource.py, tiles.py, translate.py)
+      - 'scripts/**'
       - 'translate/**'
       - 'tests/**'
 
