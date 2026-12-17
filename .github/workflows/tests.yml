@@ -9,7 +9,8 @@ on:
       - '.pre-commit-config.yaml'
       - 'uv.lock'
       - 'pyproject.toml'
-      - '*.py'  # the scripts (replicate.py, filesource.py, tiles.py)
+      - '*.py'  # the scripts (replicate.py, filesource.py, tiles.py, translate.py)
+      - 'translate/**'
       - 'tests/**'
   pull_request:
     branches: [ main ]
@@ -18,7 +19,8 @@ on:
       - '.pre-commit-config.yaml'
       - 'uv.lock'
       - 'pyproject.toml'
-      - '*.py'  # the scripts (replicate.py, filesource.py, tiles.py)
+      - '*.py'  # the scripts (replicate.py, filesource.py, tiles.py, translate.py)
+      - 'translate/**'
       - 'tests/**'
 
 permissions:

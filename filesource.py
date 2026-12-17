@@ -572,18 +572,27 @@ def _stage(con, gdal_path, layer, selected, available, spatial, order_by, stagin
             )
         g = _quote(geometry[0])
         exprs.append(f"{g} AS {_quote(GEOMETRY_COLUMN)}")
-        x0, y0, x1, y1 = BC_BOUNDS
-        box = f"{{'min_x': {x0}, 'min_y': {y0}, 'max_x': {x1}, 'max_y': {y1}}}::BOX_2D"
-        x = f"greatest(least((ST_XMin({g}) + ST_XMax({g})) / 2, {x1}), {x0})"
-        y = f"greatest(least((ST_YMin({g}) + ST_YMax({g})) / 2, {y1}), {y0})"
-        hilbert = f"CASE WHEN {g} IS NULL OR ST_IsEmpty({g}) THEN NULL ELSE ST_Hilbert({x}, {y}, {box}) END"
-        order.append(f"{hilbert} NULLS LAST")
+        order.append(hilbert_order(g))
     order += [f"ST_AsWKB({g})" if c == GEOMETRY_COLUMN else _quote(available[c]) for c in order_by]
     con.sql(
         f"COPY (SELECT {', '.join(exprs)} FROM {read} ORDER BY {', '.join(order)}) "
         f"TO {_literal(staging)} (FORMAT parquet, COMPRESSION lz4{_GEO_OPTION})"
     )
     return pq.read_metadata(staging).num_rows
+
+
+def hilbert_order(g):
+    """DuckDB ORDER BY term for the mirror's row order: the Hilbert key of each
+    geometry's bbox midpoint over a fixed BC extent, as bcdata.parquet sorts rows
+    (missing and empty geometries last). g: the quoted geometry column"""
+    x0, y0, x1, y1 = BC_BOUNDS
+    box = f"{{'min_x': {x0}, 'min_y': {y0}, 'max_x': {x1}, 'max_y': {y1}}}::BOX_2D"
+    x = f"greatest(least((ST_XMin({g}) + ST_XMax({g})) / 2, {x1}), {x0})"
+    y = f"greatest(least((ST_YMin({g}) + ST_YMax({g})) / 2, {y1}), {y0})"
+    hilbert = (
+        f"CASE WHEN {g} IS NULL OR ST_IsEmpty({g}) THEN NULL ELSE ST_Hilbert({x}, {y}, {box}) END"
+    )
+    return f"{hilbert} NULLS LAST"
 
 
 def _geometry_summary(con, source):
@@ -616,7 +625,11 @@ def _write_row_groups(batches, schema, writer, hasher):
             if geometry is not None and field.name == GEOMETRY_COLUMN:
                 if isinstance(arr.type, pa.ExtensionType):
                     arr = arr.storage
-                arr = pa.ExtensionArray.from_storage(field.type, arr.cast(pa.binary()))
+                arr = arr.cast(pa.binary())
+                # a WKB extension type (as written here and by bcdata), or plain WKB
+                # (a file translate.py rewrites that has it)
+                if isinstance(field.type, pa.ExtensionType):
+                    arr = pa.ExtensionArray.from_storage(field.type, arr)
             elif arr.type != field.type:
                 try:  # checked: fails on a value the type can't hold
                     arr = arr.cast(field.type, safe=True)

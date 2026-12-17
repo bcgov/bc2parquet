@@ -1416,3 +1416,137 @@ def test_empty_change_log(dest, download, tmp_path):
     download.data = {TABLE: gdf([1, 2], ["a", "b"])}
     assert run(dest, download, now=NOW + timedelta(days=14), tables=[TABLE]) == {}
     assert [r["kind"] for r in changes(dest, TABLE)] == ["changed"]
+
+
+# ---- translations (translate.py) ----
+
+# sorts the comma-separated values of name
+SORT_NAMES = (
+    "SELECT * REPLACE (array_to_string(list_sort(string_split(name, ',')), ',') AS name) "
+    "FROM source"
+)
+
+
+@pytest.fixture
+def translations(tmp_path, monkeypatch):
+    """A translate folder for the tests' tables: {table: sql} to write"""
+    folder = tmp_path / "translate"
+    folder.mkdir()
+    monkeypatch.setattr(replicate.translate, "TRANSLATE_DIR", folder)
+
+    def write(table, sql):
+        (folder / f"{table}.sql").write_text(sql)
+
+    return write
+
+
+def test_translation(dest, download, translations):
+    # the values are normalized before they're compared and published: a source that
+    # only reorders them is unchanged
+    translations(HASHED, SORT_NAMES)
+    config = {HASHED: {"schedule": "weekly", "hash_columns": ["name"], "translate": True}}
+    kwargs = {"download": download, "table_metadata": TABLE_METADATA}
+    # two records at the same place: sorted by the translated key ("a,z" before "m"),
+    # not the source's ("m" before "z,a")
+    same_place = [Point(1000000, 1000000)] * 2 + [Point(1500000, 1500000)]
+    download.data = {HASHED: gdf([1, 2, 3], ["m", "z,a", "c,b"], geoms=same_place)}
+    replicate.run(dest, config, now=NOW, **kwargs)
+    published = read_table(dest, *replicate.mirror_parts(HASHED))
+    assert published.column("name").to_pylist() == ["a,z", "m", "b,c"]
+    meta = replicate.read_bcdata_metadata(
+        pq.read_metadata(io.BytesIO(dest.read_bytes(*replicate.mirror_parts(HASHED))))
+    )
+    translation_hash = "sha256:" + hashlib.sha256(SORT_NAMES.encode()).hexdigest()
+    assert meta["translation"] == f"translate/{HASHED}.sql"
+    assert meta["translation_hash"] == translation_hash
+    entry = manifest_tables(dest)[HASHED]
+    assert (entry["translation"], entry["translation_hash"]) == (
+        meta["translation"],
+        translation_hash,
+    )
+    assert entry["content_hash"] == meta["content_hash"]
+    first = changes(dest, HASHED)[-1]
+    assert (first["kind"], first["current_translation_hash"]) == ("initial", translation_hash)
+
+    # reordered at the source: unchanged
+    download.data[HASHED] = gdf([1, 2, 3], ["m", "a,z", "b,c"], geoms=same_place)
+    replicate.run(dest, config, now=NOW + timedelta(days=7), **kwargs)
+    assert manifest_tables(dest)[HASHED]["replication"]["status"] == "unchanged"
+    assert len(changes(dest, HASHED)) == 1
+
+    # a value changed: logged, with the translation that normalized both files
+    download.data[HASHED] = gdf([1, 2, 3], ["m", "a,z", "b,d"], geoms=same_place)
+    replicate.run(dest, config, now=NOW + timedelta(days=14), **kwargs)
+    last = changes(dest, HASHED)[-1]
+    assert (last["kind"], last["inserted"], last["deleted"]) == ("changed", 1, 1)
+    assert last["previous_translation_hash"] == last["current_translation_hash"] == translation_hash
+
+
+def test_translation_edited(dest, download, translations):
+    # a translation edited without changing the data (eg its comments): unchanged.
+    # The file isn't replaced, so its footer keeps naming the version that wrote it
+    translations(HASHED, SORT_NAMES)
+    config = {HASHED: {"schedule": "weekly", "hash_columns": ["name"], "translate": True}}
+    kwargs = {"download": download, "table_metadata": TABLE_METADATA}
+    download.data = {HASHED: gdf([1, 2], ["b,a", "c"])}
+    replicate.run(dest, config, now=NOW, **kwargs)
+    edited = "-- sort the names\n" + SORT_NAMES
+    translations(HASHED, edited)
+    replicate.run(dest, config, now=NOW + timedelta(days=7), **kwargs)
+    assert manifest_tables(dest)[HASHED]["replication"]["status"] == "unchanged"
+    assert len(changes(dest, HASHED)) == 1
+    original = "sha256:" + hashlib.sha256(SORT_NAMES.encode()).hexdigest()
+    assert manifest_tables(dest)[HASHED]["translation_hash"] == original
+    # an edit that changes the data: logged, naming both versions
+    translations(HASHED, SORT_NAMES.replace("list_sort", "list_reverse_sort"))
+    replicate.run(dest, config, now=NOW + timedelta(days=14), **kwargs)
+    last = changes(dest, HASHED)[-1]
+    assert last["kind"] == "changed"
+    assert last["previous_translation_hash"] == original
+    assert last["current_translation_hash"] != original
+
+
+def test_translation_added(dest, download, translations):
+    # translating a table already mirrored: the values it changes are logged once
+    config = {HASHED: {"schedule": "weekly", "hash_columns": ["name"]}}
+    kwargs = {"download": download, "table_metadata": TABLE_METADATA}
+    download.data = {HASHED: gdf([1, 2], ["b,a", "c"])}
+    replicate.run(dest, config, now=NOW, **kwargs)
+    translations(HASHED, SORT_NAMES)
+    config[HASHED]["translate"] = True
+    replicate.run(dest, config, now=NOW + timedelta(days=7), **kwargs)
+    last = changes(dest, HASHED)[-1]
+    assert (last["kind"], last["inserted"], last["deleted"], last["unchanged"]) == (
+        "changed",
+        1,
+        1,
+        1,
+    )
+    assert last["previous_translation_hash"] is None
+    assert last["current_translation_hash"] is not None
+
+
+def test_translation_fails_table(dest, download, translations):
+    # a translation that drops rows fails the table: nothing is published
+    translations(HASHED, "SELECT * FROM source WHERE name != 'c'")
+    config = {HASHED: {"schedule": "weekly", "hash_columns": ["name"], "translate": True}}
+    download.data = {HASHED: gdf([1, 2], ["b", "c"])}
+    failures = replicate.run(
+        dest, config, now=NOW, download=download, table_metadata=TABLE_METADATA
+    )
+    assert "rows dropped" in str(failures[HASHED])
+    assert not dest.exists(*replicate.mirror_parts(HASHED))
+
+
+def test_source_state_translation(translations):
+    # an edited translation rewrites a file source's files: its hash is part of the
+    # options source_checked records
+    translations("whse_test.source", SORT_NAMES)
+    fields = {"source": "https://example.com/a.zip", "translate": True}
+    state = replicate.source_state("whse_test.source", fields, {"etag": '"1"'})
+    assert state["options"]["translation_hash"].startswith("sha256:")
+    # untranslated tables record the options as before
+    assert (
+        "translation_hash"
+        not in replicate.source_state("t", {"source": "x"}, {"etag": '"1"'})["options"]
+    )

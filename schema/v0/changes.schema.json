@@ -77,7 +77,9 @@
         "partitions_changed",
         "bcdata_version",
         "fit_changedetector_version",
-        "bc2parquet_commit"
+        "bc2parquet_commit",
+        "previous_translation_hash",
+        "current_translation_hash"
       ],
       "additionalProperties": false,
       "properties": {
@@ -456,6 +458,22 @@
         },
         "bc2parquet_commit": {
           "description": "The bc2parquet git commit the run used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "previous_translation_hash": {
+          "description": "The hash of the translation the previous file's values were normalized with (its translation_hash). Null: not translated, or an initial load. Where it differs from current_translation_hash, the change can come from the translation (eg one added or edited), not only the source. A translation edited without changing the data is not logged.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-arrow-type": "string"
+        },
+        "current_translation_hash": {
+          "description": "The hash of the translation the new file's values were normalized with. Null: not translated.",
           "type": [
             "string",
             "null"
