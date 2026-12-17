@@ -7,7 +7,7 @@ initial load):
 1. download the whole table to a temp file: a WFS table with bcdata.to_parquet, a
    table from a file source (a zip) with filesource.to_parquet. A file source whose
    ETag and options are those last recorded isn't downloaded (unchanged). A table
-   with translate = true then has its values normalized by translate/<table>.sql
+   with translate = true then has its values normalized by translations/<table>.sql
    (see translate.py)
 2. compare its content_hash, and its catalogue metadata (description, comments,
    column descriptions, catalogue record), with the file at the destination

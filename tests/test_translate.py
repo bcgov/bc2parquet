@@ -1,4 +1,4 @@
-"""Tests for translate.py: the runner's checks, and each translation in translate/"""
+"""Tests for translate.py: the runner's checks, and each translation in translations/"""
 
 import tomllib
 
@@ -114,7 +114,7 @@ def test_translations_configured():
     "fields, message",
     [
         ({"translate": "yes"}, "translate must be true or false"),
-        ({"translate": True}, "no translate/whse_test.untranslated.sql"),
+        ({"translate": True}, "no translations/whse_test.untranslated.sql"),
     ],
 )
 def test_config(fields, message):

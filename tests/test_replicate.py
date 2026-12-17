@@ -1430,7 +1430,7 @@ SORT_NAMES = (
 @pytest.fixture
 def translations(tmp_path, monkeypatch):
     """A translate folder for the tests' tables: {table: sql} to write"""
-    folder = tmp_path / "translate"
+    folder = tmp_path / "translations"
     folder.mkdir()
     monkeypatch.setattr(replicate.translate, "TRANSLATE_DIR", folder)
 
@@ -1457,7 +1457,7 @@ def test_translation(dest, download, translations):
         pq.read_metadata(io.BytesIO(dest.read_bytes(*replicate.mirror_parts(HASHED))))
     )
     translation_hash = "sha256:" + hashlib.sha256(SORT_NAMES.encode()).hexdigest()
-    assert meta["translation"] == f"translate/{HASHED}.sql"
+    assert meta["translation"] == f"translations/{HASHED}.sql"
     assert meta["translation_hash"] == translation_hash
     entry = manifest_tables(dest)[HASHED]
     assert (entry["translation"], entry["translation_hash"]) == (

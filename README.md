@@ -180,7 +180,7 @@ column_types = { linear_feature_id = "int64", watershed_group_id = "int32" }
 
 A table's values can be normalized before they're compared and published, where the
 source changes them without changing what they mean. A table with `translate = true`
-is translated by `translate/<table>.sql`: DuckDB SQL ending in a `SELECT` from `source`
+is translated by `translations/<table>.sql`: DuckDB SQL ending in a `SELECT` from `source`
 (the download) that names only the columns it changes. Any statements before it set it
 up (eg a `CREATE TEMP MACRO`). For example, sorting a list the source gives in no fixed
 order:

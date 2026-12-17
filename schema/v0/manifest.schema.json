@@ -193,7 +193,7 @@
         },
         "primary_key": {"description": "The table's primary key column, if it has one.", "$ref": "#/$defs/nullableString"},
         "translation": {
-          "description": "Translated tables only: the translation the file's values were normalized with, its path in the bc2parquet repository (eg translate/whse_fish.fiss_fish_obsrvtn_pnt_sp.sql).",
+          "description": "Translated tables only: the translation the file's values were normalized with, its path in the bc2parquet repository (eg translations/whse_fish.fiss_fish_obsrvtn_pnt_sp.sql).",
           "type": "string"
         },
         "translation_hash": {"description": "Translated tables only: the hash of the translation's SQL.", "$ref": "#/$defs/hash"},
