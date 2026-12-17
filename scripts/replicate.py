@@ -1407,8 +1407,9 @@ class Download:
             "source_url": fields["source"],
             "source_etag": info.get("etag"),
             "source_last_modified": info.get("last_modified"),
-            # what wrote the file, as bcdata_version records it for WFS tables
-            "bc2parquet_commit": bc2parquet_commit(),
+            # the bcdata whose format the file follows (the change log row for the file
+            # records the bc2parquet commit that wrote it)
+            "bcdata_version": bcdata.__version__,
         }
 
     def table_definition(self, table):

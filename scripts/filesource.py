@@ -9,7 +9,8 @@ writes:
 - the native Parquet GEOMETRY type (CRS as PROJJSON) plus GeoParquet "geo" metadata
 - rows sorted by the Hilbert key of each geometry's bbox midpoint (ties, and tables
   without geometry, by the table's key), in row groups of ROW_GROUP_SIZE
-- zstd compression, and gdal:schema "fid" for an integer primary key
+- zstd compression, and GDAL's metadata keys as bcdata writes them (gdal:schema "fid"
+  for an integer primary key, the column and table comments)
 
 Column names are lowercased and the geometry column is named "geometry". The columns
 a file geodatabase maintains from the geometry (eg GEOMETRY_Length, Shape_Area), and
@@ -42,7 +43,7 @@ import pyogrio
 import pyproj
 import requests
 import stamina
-from bcdata.parquet import ZSTD_LEVEL, ContentHasher, schema_hash
+from bcdata.parquet import ZSTD_LEVEL, ContentHasher, gdal_metadata, schema_hash
 from bcdata.wfs import REQUEST_TIMEOUT, RETRY_POLICY, RETRYABLE_STATUS_CODES
 
 log = logging.getLogger("replicate.filesource")
@@ -516,9 +517,16 @@ def to_parquet(
             fields.append(pa.field(GEOMETRY_COLUMN, ga.wkb().with_crs(json.dumps(crs_json))))
             geometry_types, bbox = _geometry_summary(con, source)
             metadata["geo"] = json.dumps(_geo_metadata(crs_json, geometry_types, bbox))
-        pk_field = next((f for f in fields if f.name == primary_key), None)
-        if pk_field is not None and pa.types.is_integer(pk_field.type):
-            metadata["gdal:schema"] = json.dumps({"fid": primary_key})
+        description = _describe(table_definition, selected)
+        # bcdata's own function, so GDAL reads the same keys from every mirror file
+        metadata.update(
+            gdal_metadata(
+                fields,
+                primary_key,
+                description["columns"],
+                description["comments"] or description["description"],
+            )
+        )
         schema = pa.schema(fields).with_metadata(metadata)
         footer = {
             "source": name,
@@ -531,7 +539,7 @@ def to_parquet(
             "columns_selected": selected if columns or exclude_columns else None,
             "column_types": column_types or None,
             # as bcdata's footer, from the catalogue record if given
-            **_describe(table_definition, selected),
+            **description,
             "schema_hash": schema_hash(fields),
         }
         # the content hash is of the rows as written: each batch is hashed as it is
