@@ -30,6 +30,11 @@ For GDAL (eg QGIS, ogr2ogr), an integer primary key is set as the FID, and the t
 column comments are in GDAL's metadata keys. With `ogr2ogr` to PostgreSQL, column comments
 need `--config OGR2OGR_USE_ARROW_API NO`.
 
+`ogr2ogr` to a new table keeps the key as the table's primary key. To append to an existing
+table whose primary key is the key, use `-preserve_fid`: without it, the key is left out, and
+the load fails or, where the key column has a default (eg a table `ogr2ogr` created), the
+records get new keys.
+
 The footer's `bcdata` key is a JSON object describing the download:
 
 ```python
